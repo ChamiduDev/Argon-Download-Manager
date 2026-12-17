@@ -1,0 +1,185 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"flashget-go/internal/storage"
+	"flashget-go/internal/types"
+)
+
+type noopEmitter struct{}
+
+func (noopEmitter) EmitDownloadsUpdate([]types.Download) {}
+func (noopEmitter) EmitDownloadCompleted(types.Download) {}
+func (noopEmitter) EmitNotice(string, string)            {}
+func (noopEmitter) EmitAllFinished()                     {}
+func (noopEmitter) EmitOneTimeShutdown(bool)             {}
+
+func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
+	payload := bytes.Repeat([]byte("FlashGetGoPayload-0123456789ABCDEF"), 4096) // ~131 KB
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/expired.bin" {
+			http.Error(w, "expired", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/presigned.bin" && r.Method == http.MethodHead {
+			http.Error(w, "SignatureDoesNotMatch", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"v1"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rng := r.Header.Get("Range")
+		if strings.HasPrefix(rng, "bytes=") {
+			parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 4
+	cfg.MaxActive = 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// Add a scheduled download (should stay queued) + an active HTTP download.
+	future := time.Now().Add(1 * time.Hour).UnixMilli()
+	res, err := mgr.AddDownloads([]types.Request{
+		{URL: srv.URL + "/test.bin", Dir: tmpDir, Segments: 4},
+		{URL: srv.URL + "/later.bin", Dir: tmpDir, Segments: 4, ScheduleAt: future},
+	})
+	if err != nil || res.Added != 2 {
+		t.Fatalf("add downloads failed: res=%+v err=%v", res, err)
+	}
+
+	// Wait for test.bin to complete.
+	deadline := time.Now().Add(10 * time.Second)
+	var testID, laterID string
+	for time.Now().Before(deadline) {
+		list := mgr.ListDownloads()
+		for _, d := range list {
+			if d.Name == "test.bin" {
+				testID = d.ID
+			}
+			if d.Name == "later.bin" {
+				laterID = d.ID
+			}
+		}
+		var done bool
+		for _, d := range list {
+			if d.ID == testID && d.Status == types.StatusCompleted {
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	chk, err := mgr.VerifyChecksum(testID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("checksum mismatch: %+v err=%v", chk, err)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "test.bin")); err != nil {
+		t.Fatalf("expected output file on disk: %v", err)
+	}
+
+	// Verify scheduled item stayed queued and drag-drop priority reordering works.
+	list := mgr.ListDownloads()
+	if list[0].ID != laterID || list[0].Status != types.StatusQueued {
+		t.Fatalf("expected later.bin first and queued, got %+v", list[0])
+	}
+	if err := mgr.PrioritizeDownload(laterID, "after:"+testID); err != nil {
+		t.Fatalf("prioritize failed: %v", err)
+	}
+	list = mgr.ListDownloads()
+	if list[1].ID != laterID {
+		t.Fatalf("expected later.bin moved after test.bin, got %+v", list)
+	}
+
+	// Verify presigned-style URL (403 on HEAD, 206 on GET) succeeds, and true 403 on GET marks expired.
+	if _, err := mgr.AddDownloads([]types.Request{
+		{URL: srv.URL + "/presigned.bin?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc", Dir: tmpDir, Segments: 4},
+		{URL: srv.URL + "/expired.bin", Dir: tmpDir, Segments: 4},
+	}); err != nil {
+		t.Fatalf("add presigned/expired failed: %v", err)
+	}
+	deadline2 := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline2) {
+		var preDone, expDone bool
+		for _, d := range mgr.ListDownloads() {
+			if strings.HasPrefix(d.Name, "presigned.bin") && d.Status == types.StatusCompleted {
+				preDone = true
+			}
+			if d.Name == "expired.bin" && d.Status == types.StatusExpired {
+				expDone = true
+			}
+		}
+		if preDone && expDone {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var preStatus, expStatus string
+	for _, d := range mgr.ListDownloads() {
+		if strings.HasPrefix(d.Name, "presigned.bin") {
+			preStatus = d.Status
+		}
+		if d.Name == "expired.bin" {
+			expStatus = d.Status
+		}
+	}
+	if preStatus != types.StatusCompleted || expStatus != types.StatusExpired {
+		t.Fatalf("unexpected presigned/expired statuses: presigned=%s expired=%s", preStatus, expStatus)
+	}
+}

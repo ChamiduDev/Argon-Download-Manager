@@ -1,0 +1,888 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"flashget-go/internal/scheduler"
+	"flashget-go/internal/storage"
+	"flashget-go/internal/system"
+	"flashget-go/internal/types"
+)
+
+type EventEmitter interface {
+	EmitDownloadsUpdate(list []types.Download)
+	EmitDownloadCompleted(d types.Download)
+	EmitNotice(title, message string)
+	EmitAllFinished()
+	EmitOneTimeShutdown(enabled bool)
+}
+
+type Manager struct {
+	mu              sync.RWMutex
+	store           *storage.Store
+	settings        types.Settings
+	oneTimeShutdown bool
+	tasks           []*types.Download
+	cancels     map[string]context.CancelFunc
+	lastBytes   map[string]int64
+	lastUpBytes map[string]int64
+	dirty       map[string]bool
+	downLimiter *RateLimiter
+	upLimiter   *RateLimiter
+	torrents    *TorrentEngine
+	emitter     EventEmitter
+	rootCtx     context.Context
+}
+
+func NewManager(ctx context.Context, store *storage.Store, cfg types.Settings, emitter EventEmitter) (*Manager, error) {
+	if err := store.RecoverInterrupted(); err != nil {
+		return nil, fmt.Errorf("recover interrupted: %w", err)
+	}
+	list, err := store.ListDownloads()
+	if err != nil {
+		return nil, fmt.Errorf("load downloads: %w", err)
+	}
+	ptrs := make([]*types.Download, len(list))
+	for i := range list {
+		d := list[i]
+		ptrs[i] = &d
+	}
+
+	m := &Manager{
+		store:       store,
+		settings:    cfg,
+		tasks:       ptrs,
+		cancels:     make(map[string]context.CancelFunc),
+		lastBytes:   make(map[string]int64),
+		lastUpBytes: make(map[string]int64),
+		dirty:       make(map[string]bool),
+		downLimiter: NewRateLimiter(cfg.DownLimit),
+		upLimiter:   NewRateLimiter(cfg.UpLimit),
+		torrents:    NewTorrentEngine(cfg.SaveDir),
+		emitter:     emitter,
+		rootCtx:     ctx,
+	}
+	return m, nil
+}
+
+func (m *Manager) StartLoops() {
+	go m.tickerLoop()
+}
+
+func (m *Manager) Close() {
+	m.mu.Lock()
+	for id, cancel := range m.cancels {
+		cancel()
+		delete(m.cancels, id)
+	}
+	for _, t := range m.tasks {
+		if t.Status == types.StatusDownloading {
+			t.Status = types.StatusPaused
+			t.Speed = 0
+			t.UpSpeed = 0
+			for i := range t.Packets {
+				if t.Packets[i].State == types.PacketActive {
+					t.Packets[i].State = types.PacketPending
+				}
+			}
+		}
+		_ = m.store.SaveProgress(t)
+	}
+	m.mu.Unlock()
+	m.torrents.Close()
+}
+
+func (m *Manager) Settings() types.Settings {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.settings
+}
+
+func (m *Manager) SetOneTimeShutdown(enabled bool) {
+	m.mu.Lock()
+	m.oneTimeShutdown = enabled
+	m.mu.Unlock()
+	if m.emitter != nil {
+		m.emitter.EmitOneTimeShutdown(enabled)
+	}
+}
+
+func (m *Manager) OneTimeShutdown() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.oneTimeShutdown
+}
+
+func (m *Manager) UpdateSettings(cfg types.Settings) error {
+	if cfg.Segments < 1 {
+		cfg.Segments = 1
+	} else if cfg.Segments > 16 {
+		cfg.Segments = 16
+	}
+	if cfg.MaxActive < 1 {
+		cfg.MaxActive = 1
+	} else if cfg.MaxActive > 10 {
+		cfg.MaxActive = 10
+	}
+	if cfg.ExtPort < 1024 || cfg.ExtPort > 65535 {
+		cfg.ExtPort = 6800
+	}
+	if err := m.store.SaveSettings(cfg); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.settings = cfg
+	m.downLimiter.SetLimitKBps(cfg.DownLimit)
+	m.upLimiter.SetLimitKBps(cfg.UpLimit)
+	m.promoteLocked()
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	if m.emitter != nil {
+		m.emitter.EmitDownloadsUpdate(snap)
+	}
+	return nil
+}
+
+func (m *Manager) ListDownloads() []types.Download {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.snapshotLocked()
+}
+
+func (m *Manager) InspectSource(ctx context.Context, req types.InspectRequest) (types.InspectResult, error) {
+	return m.torrents.InspectSource(ctx, req, m.Settings())
+}
+
+func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var result types.AddResult
+	for _, r := range reqs {
+		if r.TorrentData == "" {
+			if err := system.ValidateURL(r.URL); err != nil {
+				return result, err
+			}
+		}
+		if _, err := system.ParseHeaders(r.Headers); err != nil {
+			return result, err
+		}
+		cookies, err := system.ValidateCookies(r.Cookies)
+		if err != nil {
+			return result, err
+		}
+
+		dir := r.Dir
+		if dir == "" {
+			dir = m.settings.SaveDir
+		}
+		dir, err = system.ValidateDir(dir)
+		if err != nil {
+			return result, err
+		}
+
+		name := r.Name
+		if name == "" && r.TorrentName != "" {
+			name = strings.TrimSuffix(r.TorrentName, filepath.Ext(r.TorrentName))
+		}
+		if name == "" {
+			name = system.NameFromURL(r.URL)
+		}
+		name = system.SanitizeFilename(name)
+
+		if m.hasNameLocked(name) {
+			mode := r.OnDuplicate
+			if mode == "" {
+				mode = m.settings.Duplicate
+			}
+			switch mode {
+			case "ask":
+				r.Name = name
+				result.Duplicates = append(result.Duplicates, r)
+				continue
+			case "rename":
+				name = system.UniqueName(name, m.hasNameLocked)
+			case "overwrite":
+				m.removeByNameLocked(name)
+			}
+		}
+
+		dlType := types.TypeHTTP
+		if r.TorrentData != "" || strings.HasSuffix(strings.ToLower(r.URL), ".torrent") {
+			dlType = types.TypeTorrent
+		} else if strings.HasPrefix(strings.ToLower(r.URL), "magnet:") {
+			dlType = types.TypeMagnet
+		}
+
+		segCount := r.Segments
+		if segCount < 1 {
+			segCount = m.settings.Segments
+		}
+		if segCount > 16 {
+			segCount = 16
+		}
+		if dlType != types.TypeHTTP {
+			segCount = 8
+		}
+
+		cat := system.CategoryFor(name)
+		savePath := filepath.Join(dir, name)
+		if m.settings.Categorize {
+			savePath = filepath.Join(dir, cat, name)
+		}
+
+		schedMode := r.ScheduleMode
+		if schedMode == "" {
+			if r.ScheduleAt > 0 {
+				schedMode = "custom"
+			} else {
+				schedMode = "none"
+			}
+		}
+
+		segs, pkts := BuildSegmentsAndPackets(segCount, r.Size)
+		dl := &types.Download{
+			ID:            newID(),
+			SegmentCount:  segCount,
+			Name:          name,
+			URL:           r.URL,
+			Type:          dlType,
+			Category:      cat,
+			Size:          r.Size,
+			Status:        types.StatusQueued,
+			SavePath:      savePath,
+			TempPath:      savePath + ".fgpart",
+			Sequential:    r.Sequential,
+			AddedAt:       time.Now().UnixMilli(),
+			ScheduleMode:  schedMode,
+			ScheduleAt:    r.ScheduleAt,
+			ScheduleStop:  r.ScheduleStop,
+			Segments:      segs,
+			Packets:       pkts,
+			HeadersRaw:    r.Headers,
+			Cookies:       cookies,
+			SelectedFiles: r.SelectedFiles,
+			TorrentData:   r.TorrentData,
+			TorrentName:   r.TorrentName,
+		}
+		if err := m.store.InsertDownload(dl); err != nil {
+			return result, err
+		}
+		m.tasks = append([]*types.Download{dl}, m.tasks...)
+		m.persistPrioritiesLocked()
+		result.Added++
+	}
+
+	m.promoteLocked()
+	snap := m.snapshotLocked()
+	if m.emitter != nil {
+		m.emitter.EmitDownloadsUpdate(snap)
+	}
+	return result, nil
+}
+
+func (m *Manager) PauseDownload(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.findLocked(id)
+	if t == nil {
+		return nil
+	}
+	if t.Status == types.StatusSeeding {
+		t.Status = types.StatusCompleted
+	} else {
+		t.Status = types.StatusPaused
+	}
+	m.stopWorkerLocked(t)
+	_ = m.store.SaveProgress(t)
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) ResumeDownload(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.findLocked(id)
+	if t == nil {
+		return nil
+	}
+	if t.ScheduleMode == "custom" {
+		t.ScheduleMode = "none"
+	}
+	t.ScheduleAt = 0
+	t.Error = ""
+	t.Status = types.StatusQueued
+	_ = m.store.UpdateDownloadMeta(t)
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) PauseAll() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tasks {
+		if t.Status == types.StatusDownloading || t.Status == types.StatusQueued {
+			t.Status = types.StatusPaused
+			m.stopWorkerLocked(t)
+			_ = m.store.SaveProgress(t)
+		}
+	}
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) ResumeAll() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tasks {
+		if t.Status == types.StatusPaused {
+			if t.ScheduleMode == "custom" {
+				t.ScheduleMode = "none"
+			}
+			t.ScheduleAt = 0
+			t.Status = types.StatusQueued
+			_ = m.store.UpdateDownloadMeta(t)
+		}
+	}
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) RetryDownload(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.findLocked(id)
+	if t == nil {
+		return nil
+	}
+	t.Error = ""
+	t.Status = types.StatusQueued
+	_ = m.store.UpdateDownloadMeta(t)
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) RefreshLink(id, rawURL string) error {
+	if err := system.ValidateURL(rawURL); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	t := m.findLocked(id)
+	if t == nil {
+		m.mu.Unlock()
+		return errors.New("download not found")
+	}
+	t.URL = rawURL
+	t.Error = ""
+	t.Status = types.StatusQueued
+	_ = m.store.UpdateDownloadMeta(t)
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) RemoveDownload(id string, deleteFiles bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx := -1
+	for i, t := range m.tasks {
+		if t.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	t := m.tasks[idx]
+	m.stopWorkerLocked(t)
+	if deleteFiles {
+		if t.TempPath != "" {
+			_ = os.Remove(t.TempPath)
+		}
+		if t.SavePath != "" {
+			_ = os.Remove(t.SavePath)
+		}
+	}
+	_ = m.store.DeleteDownload(id)
+	m.tasks = append(m.tasks[:idx], m.tasks[idx+1:]...)
+	m.persistPrioritiesLocked()
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) PrioritizeDownload(id, direction string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	i := -1
+	for idx, t := range m.tasks {
+		if t.ID == id {
+			i = idx
+			break
+		}
+	}
+	if i < 0 {
+		return nil
+	}
+
+	switch {
+	case direction == "up" && i > 0:
+		m.tasks[i-1], m.tasks[i] = m.tasks[i], m.tasks[i-1]
+	case direction == "down" && i < len(m.tasks)-1:
+		m.tasks[i], m.tasks[i+1] = m.tasks[i+1], m.tasks[i]
+	case direction == "top" && i > 0:
+		item := m.tasks[i]
+		copy(m.tasks[1:i+1], m.tasks[:i])
+		m.tasks[0] = item
+	case direction == "bottom" && i < len(m.tasks)-1:
+		item := m.tasks[i]
+		copy(m.tasks[i:], m.tasks[i+1:])
+		m.tasks[len(m.tasks)-1] = item
+	case strings.HasPrefix(direction, "before:") || strings.HasPrefix(direction, "after:"):
+		parts := strings.SplitN(direction, ":", 2)
+		pos, targetID := parts[0], parts[1]
+		if targetID == id {
+			return nil
+		}
+		item := m.tasks[i]
+		m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
+		targetIdx := -1
+		for idx, t := range m.tasks {
+			if t.ID == targetID {
+				targetIdx = idx
+				break
+			}
+		}
+		if targetIdx < 0 {
+			m.tasks = append(m.tasks[:i], append([]*types.Download{item}, m.tasks[i:]...)...)
+		} else {
+			insertAt := targetIdx
+			if pos == "after" {
+				insertAt++
+			}
+			m.tasks = append(m.tasks[:insertAt], append([]*types.Download{item}, m.tasks[insertAt:]...)...)
+		}
+	}
+
+	m.persistPrioritiesLocked()
+	m.promoteLocked()
+	m.emitSnapshotLocked()
+	return nil
+}
+
+func (m *Manager) VerifyChecksum(id, algo, expected string) (types.ChecksumResult, error) {
+	m.mu.RLock()
+	t := m.findLocked(id)
+	if t == nil {
+		m.mu.RUnlock()
+		return types.ChecksumResult{}, errors.New("download not found")
+	}
+	savePath := t.SavePath
+	m.mu.RUnlock()
+	return VerifyFileChecksum(savePath, algo, expected)
+}
+
+func (m *Manager) SavePathFor(id string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t := m.findLocked(id)
+	if t == nil {
+		return "", errors.New("download not found")
+	}
+	return t.SavePath, nil
+}
+
+func (m *Manager) canRunNowLocked(t *types.Download, now time.Time) bool {
+	switch t.ScheduleMode {
+	case "day":
+		return scheduler.InTimeWindow(now, m.settings.DayStart, m.settings.DayEnd)
+	case "night":
+		return scheduler.InTimeWindow(now, m.settings.NightStart, m.settings.NightEnd)
+	case "custom":
+		return t.ScheduleAt == 0 || now.UnixMilli() >= t.ScheduleAt
+	default:
+		return t.ScheduleAt == 0 || now.UnixMilli() >= t.ScheduleAt
+	}
+}
+
+func (m *Manager) CheckScheduleTick(nowMs int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nowTime := time.UnixMilli(nowMs)
+	changed := false
+	for _, t := range m.tasks {
+		if t.ScheduleStop > 0 && nowMs >= t.ScheduleStop {
+			if t.Status == types.StatusDownloading || t.Status == types.StatusQueued {
+				t.Status = types.StatusPaused
+				m.stopWorkerLocked(t)
+				changed = true
+			}
+			t.ScheduleStop = 0
+			_ = m.store.UpdateDownloadMeta(t)
+		}
+		if t.Status == types.StatusDownloading && (t.ScheduleMode == "day" || t.ScheduleMode == "night") && !m.canRunNowLocked(t, nowTime) {
+			t.Status = types.StatusQueued
+			m.stopWorkerLocked(t)
+			_ = m.store.SaveProgress(t)
+			changed = true
+		}
+	}
+	if m.promoteLocked() || changed {
+		m.emitSnapshotLocked()
+	}
+}
+
+func (m *Manager) tickerLoop() {
+	uiTick := time.NewTicker(500 * time.Millisecond)
+	defer uiTick.Stop()
+	ticks := 0
+	for {
+		select {
+		case <-m.rootCtx.Done():
+			return
+		case <-uiTick.C:
+			ticks++
+			m.mu.Lock()
+			hasActive := false
+			for _, t := range m.tasks {
+				if t.Status == types.StatusDownloading || t.Status == types.StatusSeeding {
+					hasActive = true
+					prev := m.lastBytes[t.ID]
+					inst := float64(t.Downloaded-prev) / 0.5
+					if inst < 0 {
+						inst = 0
+					}
+					t.Speed = 0.35*inst + 0.65*t.Speed
+					m.lastBytes[t.ID] = t.Downloaded
+
+					prevUp := m.lastUpBytes[t.ID]
+					instUp := float64(t.Uploaded-prevUp) / 0.5
+					if instUp < 0 {
+						instUp = 0
+					}
+					t.UpSpeed = 0.35*instUp + 0.65*t.UpSpeed
+					m.lastUpBytes[t.ID] = t.Uploaded
+
+					if ticks%4 == 0 && m.dirty[t.ID] {
+						_ = m.store.SaveProgress(t)
+						m.dirty[t.ID] = false
+					}
+				}
+			}
+			var snap []types.Download
+			if hasActive {
+				snap = m.snapshotLocked()
+			}
+			m.mu.Unlock()
+			if hasActive && m.emitter != nil {
+				m.emitter.EmitDownloadsUpdate(snap)
+			}
+		}
+	}
+}
+
+func (m *Manager) promoteLocked() bool {
+	nowTime := time.Now()
+	changed := false
+	running := 0
+	for _, t := range m.tasks {
+		if t.Status == types.StatusDownloading {
+			running++
+		}
+	}
+	if running > m.settings.MaxActive {
+		for i := len(m.tasks) - 1; i >= 0 && running > m.settings.MaxActive; i-- {
+			t := m.tasks[i]
+			if t.Status == types.StatusDownloading {
+				t.Status = types.StatusQueued
+				m.stopWorkerLocked(t)
+				_ = m.store.SaveProgress(t)
+				running--
+				changed = true
+			}
+		}
+	}
+	for _, t := range m.tasks {
+		if running >= m.settings.MaxActive {
+			break
+		}
+		if t.Status == types.StatusQueued && m.canRunNowLocked(t, nowTime) {
+			if t.ScheduleMode == "custom" || t.ScheduleMode == "" {
+				t.ScheduleAt = 0
+				t.ScheduleMode = "none"
+			}
+			t.Status = types.StatusDownloading
+			m.startWorkerLocked(t)
+			running++
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (m *Manager) startWorkerLocked(t *types.Download) {
+	if _, exists := m.cancels[t.ID]; exists {
+		return
+	}
+	ctx, cancel := context.WithCancel(m.rootCtx)
+	m.cancels[t.ID] = cancel
+	m.lastBytes[t.ID] = t.Downloaded
+	m.lastUpBytes[t.ID] = t.Uploaded
+
+	dlCopy := *t
+	dlCopy.Segments = append([]types.Segment(nil), t.Segments...)
+	dlCopy.Packets = append([]types.Packet(nil), t.Packets...)
+	segCount := t.SegmentCount
+	if segCount < 1 {
+		segCount = len(t.Segments)
+	}
+	if segCount < 1 {
+		segCount = m.settings.Segments
+	}
+	cfg := m.settings
+
+	go func() {
+		var err error
+		if dlCopy.Type == types.TypeHTTP {
+			err = runHTTPDownload(ctx, &dlCopy, segCount, m.downLimiter, HTTPHooks{
+				OnMeta: func(size int64, etag, lastMod string, segs []types.Segment, pkts []types.Packet) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						cur.Size = size
+						cur.ETag = etag
+						cur.LastModified = lastMod
+						cur.Segments = segs
+						cur.Packets = pkts
+						cur.Downloaded = 0
+						_ = m.store.ReplaceSegmentsAndPackets(cur)
+					}
+					m.mu.Unlock()
+				},
+				OnProgress: func(segIdx int, delta int64) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil && segIdx < len(cur.Segments) {
+						cur.Segments[segIdx].Done += float64(delta)
+						cur.Downloaded += delta
+						SyncSegmentPackets(cur.Packets, segIdx, int64(cur.Segments[segIdx].Done), true)
+						m.dirty[cur.ID] = true
+					}
+					m.mu.Unlock()
+				},
+			})
+		} else {
+			err = m.torrents.RunDownload(ctx, &dlCopy, cfg, TorrentHooks{
+				OnMeta: func(infoHash string, totalSize int64, segs []types.Segment, pkts []types.Packet) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						cur.InfoHash = infoHash
+						cur.Size = totalSize
+						cur.Segments = segs
+						cur.Packets = pkts
+						_ = m.store.ReplaceSegmentsAndPackets(cur)
+					}
+					m.mu.Unlock()
+				},
+				OnProgress: func(downloaded, uploaded int64, seeds, peers int, segDone []int64) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						cur.Downloaded = downloaded
+						cur.Uploaded = uploaded
+						cur.Seeds = seeds
+						cur.Peers = peers
+						for i, dBytes := range segDone {
+							if i < len(cur.Segments) {
+								cur.Segments[i].Done = float64(dBytes)
+								SyncSegmentPackets(cur.Packets, i, dBytes, true)
+							}
+						}
+						m.dirty[cur.ID] = true
+					}
+					m.mu.Unlock()
+				},
+			})
+		}
+		m.onWorkerDone(dlCopy.ID, err)
+	}()
+}
+
+func (m *Manager) onWorkerDone(id string, err error) {
+	m.mu.Lock()
+	delete(m.cancels, id)
+	t := m.findLocked(id)
+	if t == nil {
+		m.mu.Unlock()
+		return
+	}
+
+	if errors.Is(err, context.Canceled) {
+		m.stopWorkerLocked(t)
+		_ = m.store.SaveProgress(t)
+		m.emitSnapshotLocked()
+		m.mu.Unlock()
+		return
+	}
+
+	var completed *types.Download
+	if err != nil {
+		var exp *LinkExpiredError
+		if errors.As(err, &exp) {
+			t.Status = types.StatusExpired
+		} else {
+			t.Status = types.StatusFailed
+		}
+		t.Error = err.Error()
+		m.stopWorkerLocked(t)
+	} else {
+		if t.Size == 0 && t.Downloaded > 0 {
+			t.Size = t.Downloaded
+			if len(t.Segments) == 1 {
+				t.Segments[0].Size = float64(t.Downloaded)
+			}
+			if len(t.Packets) == 1 {
+				t.Packets[0].Size = t.Downloaded
+			}
+		}
+		for i := range t.Segments {
+			t.Segments[i].Done = t.Segments[i].Size
+		}
+		for i := range t.Packets {
+			t.Packets[i].Done = t.Packets[i].Size
+			t.Packets[i].State = types.PacketDone
+		}
+		if t.Size > 0 {
+			t.Downloaded = t.Size
+		}
+		t.Speed = 0
+		t.UpSpeed = 0
+		t.Error = ""
+		t.Status = types.StatusCompleted
+		cp := *t
+		completed = &cp
+	}
+
+	_ = m.store.SaveProgress(t)
+	m.promoteLocked()
+
+	allDone := true
+	for _, x := range m.tasks {
+		if x.Status == types.StatusDownloading || x.Status == types.StatusQueued {
+			allDone = false
+			break
+		}
+	}
+	shouldShutdown := completed != nil && (m.settings.AutoShutdown || m.oneTimeShutdown) && allDone
+	resetOnce := false
+	if shouldShutdown && m.oneTimeShutdown {
+		m.oneTimeShutdown = false
+		resetOnce = true
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	if m.emitter != nil {
+		if completed != nil {
+			m.emitter.EmitDownloadCompleted(*completed)
+		}
+		m.emitter.EmitDownloadsUpdate(snap)
+		if resetOnce {
+			m.emitter.EmitOneTimeShutdown(false)
+		}
+		if shouldShutdown {
+			m.emitter.EmitAllFinished()
+		}
+	}
+}
+
+func (m *Manager) stopWorkerLocked(t *types.Download) {
+	if cancel, ok := m.cancels[t.ID]; ok {
+		cancel()
+		delete(m.cancels, t.ID)
+	}
+	t.Speed = 0
+	t.UpSpeed = 0
+	for i := range t.Packets {
+		if t.Packets[i].State == types.PacketActive {
+			t.Packets[i].State = types.PacketPending
+		}
+	}
+}
+
+func (m *Manager) findLocked(id string) *types.Download {
+	for _, t := range m.tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (m *Manager) hasNameLocked(name string) bool {
+	for _, t := range m.tasks {
+		if strings.EqualFold(t.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) removeByNameLocked(name string) {
+	for i, t := range m.tasks {
+		if strings.EqualFold(t.Name, name) {
+			m.stopWorkerLocked(t)
+			_ = m.store.DeleteDownload(t.ID)
+			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
+			return
+		}
+	}
+}
+
+func (m *Manager) persistPrioritiesLocked() {
+	ids := make([]string, len(m.tasks))
+	for i, t := range m.tasks {
+		t.Priority = i
+		ids[i] = t.ID
+	}
+	_ = m.store.UpdatePriorities(ids)
+}
+
+func (m *Manager) snapshotLocked() []types.Download {
+	out := make([]types.Download, len(m.tasks))
+	for i, t := range m.tasks {
+		cp := *t
+		cp.Segments = append([]types.Segment(nil), t.Segments...)
+		cp.Packets = append([]types.Packet(nil), t.Packets...)
+		out[i] = cp
+	}
+	return out
+}
+
+func (m *Manager) emitSnapshotLocked() {
+	if m.emitter == nil {
+		return
+	}
+	snap := m.snapshotLocked()
+	go m.emitter.EmitDownloadsUpdate(snap)
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "d-" + hex.EncodeToString(b[:])
+}

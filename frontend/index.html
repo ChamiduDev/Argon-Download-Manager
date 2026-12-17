@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argon Download Manager</title>
+<script>
+  // Apply the saved theme before first paint to avoid a flash.
+  try { document.documentElement.dataset.theme = localStorage.getItem('fg.theme') || 'dark'; } catch (e) {}
+</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <button class="btn primary" id="btnNew" title="New download (Ctrl+N)"><span data-icon="plus"></span>New Download</button>
+  <div class="group">
+    <button class="btn" id="btnPauseAll" title="Pause all"><span data-icon="pause"></span><span class="label">Pause All</span></button>
+    <button class="btn" id="btnResumeAll" title="Resume all"><span data-icon="play"></span><span class="label">Resume All</span></button>
+  </div>
+  <div class="spacer"></div>
+  <div class="speedchip spark-only" title="Total download speed, last 60 seconds">
+    <svg class="spark" id="topSpark" viewBox="0 0 120 28" preserveAspectRatio="none"></svg>
+    <span class="num" id="topSpeed">0.00 MB/s</span>
+  </div>
+  <label class="pill" title="Global speed limit">
+    <span data-icon="gauge"></span>
+    <select id="speedLimit" aria-label="Global speed limit"></select>
+  </label>
+  <button class="icon-btn" id="btnOnceShutdown" aria-label="One-time auto-shutdown" aria-pressed="false" title="Shut down PC once queue finishes (this session only)" data-icon="power"></button>
+  <button class="icon-btn" id="btnTheme" aria-label="Toggle dark or light mode" title="Toggle theme"></button>
+  <button class="icon-btn" id="btnSettings" aria-label="Settings" title="Settings" data-icon="gear"></button>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <nav id="nav"></nav>
+    <div class="side-bottom">
+      <details class="sim" id="simPanel" hidden>
+        <summary>Simulator controls</summary>
+        <button class="btn small" data-sim="clipboard">Clipboard link toast</button>
+        <button class="btn small" data-sim="finish">Finish active tasks</button>
+        <button class="btn small" data-sim="fail">Fail one task</button>
+        <button class="btn small" data-sim="shutdown">Shutdown warning</button>
+      </details>
+      <div class="summary">
+        <div class="row"><span>Active tasks</span><b class="num" id="sumActive">0</b></div>
+        <div class="row"><span>Download</span><b class="num" id="sumDown">0.00 MB/s</b></div>
+        <div class="row"><span>Upload</span><b class="num" id="sumUp">0.00 MB/s</b></div>
+        <span class="badge" id="schedBadge">Scheduler off</span>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="main-head">
+      <h1 id="viewTitle">All downloads</h1>
+      <span class="muted" id="viewCount"></span>
+    </div>
+    <div id="list"></div>
+    <div class="empty" id="empty" hidden>
+      <span data-icon="inbox"></span>
+      <p>Nothing here yet.</p>
+    </div>
+  </main>
+</div>
+
+<!-- New download -->
+<dialog id="dlgNew" class="modal">
+  <form id="formNew" novalidate>
+    <div class="modal-head">
+      <h2>New download</h2>
+      <button type="button" class="icon-btn" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+    <div class="modal-body">
+      <div class="seg-tabs" role="tablist">
+        <button type="button" class="active" data-newtab="single">Single</button>
+        <button type="button" data-newtab="batch">Batch / Multiple URLs</button>
+      </div>
+
+      <div data-newpane="single">
+        <label class="field">URL or magnet link
+          <div class="inline">
+            <input id="inUrl" type="text" placeholder="https://…  or  magnet:?xt=urn:btih:…" autocomplete="off">
+            <span class="type-badge" id="typeBadge">Auto</span>
+          </div>
+        </label>
+        <div class="filepick">
+          <button type="button" class="btn small" id="btnTorrent"><span data-icon="file"></span>Choose .torrent file</button>
+          <span class="muted" id="torrentName">No file selected</span>
+          <input type="file" id="inTorrent" accept=".torrent" hidden>
+        </div>
+        <div id="fileList" class="filelist" hidden></div>
+        <label class="field"><span>File name <span class="muted">(optional)</span></span>
+          <input id="inName" type="text" placeholder="Use name from source">
+        </label>
+      </div>
+
+      <div data-newpane="batch" hidden>
+        <label class="field"><span>One link per line. Ranges such as <code>[01-12]</code> or <code>[a-d]</code> are expanded.</span>
+          <textarea id="inBatch" rows="6" placeholder="https://example.com/photos/img_[001-020].jpg&#10;https://example.com/iso/disk[1-3].iso"></textarea>
+        </label>
+        <div class="muted" id="batchPreview">0 links</div>
+      </div>
+
+      <label class="field">Save to
+        <div class="inline">
+          <input id="inDir" type="text">
+          <button type="button" class="btn" id="btnBrowse">Browse…</button>
+        </div>
+      </label>
+      <label class="field"><span>Segments: <b class="num" id="segVal">8</b></span>
+        <input id="inSegments" type="range" min="1" max="16" value="8">
+      </label>
+
+      <label class="field">Schedule
+        <select id="inScheduleMode">
+          <option value="none">None (start now)</option>
+          <option value="custom">Specific time</option>
+          <option value="day">Day window</option>
+          <option value="night">Night window</option>
+        </select>
+      </label>
+      <div class="two" id="scheduleFields" hidden>
+        <label class="field">Start at<input id="inScheduleAt" type="datetime-local"></label>
+        <label class="field"><span>Stop at <span class="muted">(optional)</span></span><input id="inScheduleStop" type="datetime-local"></label>
+      </div>
+
+      <details class="advanced">
+        <summary>Advanced options</summary>
+        <label class="field"><span>Custom headers <span class="muted">(Name: value, one per line)</span></span>
+          <textarea id="inHeaders" rows="3" placeholder="Referer: https://example.com"></textarea>
+        </label>
+        <label class="field">Cookies
+          <input id="inCookies" type="text" placeholder="session=abc123; token=…">
+        </label>
+        <label class="switch"><span>Sequential download <small>Torrents only</small></span><input type="checkbox" id="inSequential" disabled><i></i></label>
+      </details>
+      <p class="error" id="newError" hidden></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="btnAdd">Start download</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Settings -->
+<dialog id="dlgSettings" class="modal wide">
+  <form id="formSettings">
+    <div class="modal-head">
+      <h2>Settings</h2>
+      <button type="button" class="icon-btn" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+    <div class="settings">
+      <nav class="tabs" id="setTabs">
+        <button type="button" class="active" data-tab="appearance">Appearance</button>
+        <button type="button" data-tab="downloads">Downloads</button>
+        <button type="button" data-tab="bandwidth">Bandwidth &amp; Queue</button>
+        <button type="button" data-tab="torrents">Torrents</button>
+        <button type="button" data-tab="system">Browser &amp; System</button>
+        <button type="button" data-tab="about">About</button>
+      </nav>
+      <div class="panes">
+        <section data-pane="appearance">
+          <label class="field">Theme
+            <select name="theme"><option value="dark">Dark</option><option value="light">Light</option></select>
+          </label>
+          <label class="switch"><span>Use system accent color</span><input type="checkbox" id="setAccentSystem"><i></i></label>
+          <div id="accentPickerRow">
+            <label class="field">Custom accent color
+              <div class="inline">
+                <input type="color" name="accentColor" aria-label="Custom accent color">
+                <div class="swatches">
+                  <button type="button" class="swatch" data-swatch="#3b6cf6" style="--sw:#3b6cf6" title="Blue"></button>
+                  <button type="button" class="swatch" data-swatch="#7c5ce0" style="--sw:#7c5ce0" title="Violet"></button>
+                  <button type="button" class="swatch" data-swatch="#14925a" style="--sw:#14925a" title="Emerald"></button>
+                  <button type="button" class="swatch" data-swatch="#d97706" style="--sw:#d97706" title="Amber"></button>
+                  <button type="button" class="swatch" data-swatch="#e11d48" style="--sw:#e11d48" title="Rose"></button>
+                </div>
+              </div>
+            </label>
+          </div>
+          <label class="switch"><span>Compact list</span><input type="checkbox" name="compact"><i></i></label>
+          <label class="switch"><span>Show segment bar</span><input type="checkbox" name="showSegments"><i></i></label>
+          <label class="switch"><span>Show live speed sparkline</span><input type="checkbox" name="showSparkline"><i></i></label>
+        </section>
+        <section data-pane="downloads" hidden>
+          <label class="field">Default save folder
+            <div class="inline"><input type="text" name="saveDir"><button type="button" class="btn" id="btnBrowseDefault">Browse…</button></div>
+          </label>
+          <label class="field">Default segments (1–16)<input type="number" name="segments" min="1" max="16"></label>
+          <label class="field">If the file already exists
+            <select name="duplicate"><option value="rename">Rename</option><option value="overwrite">Overwrite</option><option value="ask">Ask</option></select>
+          </label>
+          <label class="switch"><span>Auto-categorize into subfolders <small>Video, Archives, Programs, …</small></span><input type="checkbox" name="categorize"><i></i></label>
+        </section>
+        <section data-pane="bandwidth" hidden>
+          <div class="two">
+            <label class="field">Download limit (KB/s)<input type="number" name="downLimit" min="0" step="1"><small>0 = unlimited</small></label>
+            <label class="field">Upload limit (KB/s)<input type="number" name="upLimit" min="0" step="1"><small>0 = unlimited</small></label>
+          </div>
+          <label class="field">Max concurrent downloads (1–10)<input type="number" name="maxActive" min="1" max="10"></label>
+          <div class="two">
+            <label class="field">Day window start<input type="time" name="dayStart"></label>
+            <label class="field">Day window end<input type="time" name="dayEnd"></label>
+          </div>
+          <div class="two">
+            <label class="field">Night window start<input type="time" name="nightStart"></label>
+            <label class="field">Night window end<input type="time" name="nightEnd"></label>
+          </div>
+          <label class="switch"><span>Auto-shutdown PC when all finish <small>30 second warning first</small></span><input type="checkbox" name="autoShutdown"><i></i></label>
+        </section>
+        <section data-pane="torrents" hidden>
+          <label class="switch"><span>Stop seeding at ratio</span><input type="checkbox" name="stopSeeding"><i></i></label>
+          <label class="field">Seed ratio<input type="number" name="seedRatio" min="0" max="100" step="0.1"></label>
+          <label class="switch"><span>Enable DHT</span><input type="checkbox" name="dht"><i></i></label>
+          <label class="switch"><span>Enable Peer Exchange (PEX)</span><input type="checkbox" name="pex"><i></i></label>
+        </section>
+        <section data-pane="system" hidden>
+          <label class="field">Browser extension port<input type="number" name="extPort" min="1024" max="65535"></label>
+          <div class="status-line"><span class="dot" id="extDot"></span><span id="extStatus">Checking…</span></div>
+          <label class="switch"><span>Monitor clipboard for links</span><input type="checkbox" name="clipboard"><i></i></label>
+          <label class="switch"><span>Minimize to tray on close</span><input type="checkbox" name="tray"><i></i></label>
+        </section>
+        <section data-pane="about" hidden>
+          <div class="about-head">
+            <img src="icon.png" alt="Argon Download Manager" class="about-icon">
+            <div>
+              <h3>Argon Download Manager</h3>
+              <span class="muted">Version 1.0.0</span>
+            </div>
+          </div>
+          <p class="muted">Multi-segment HTTP, Magnet, and BitTorrent download manager built with Go &amp; Wails v2.</p>
+          <dl class="kv about-links">
+            <dt>Developer GitHub</dt>
+            <dd><a href="https://github.com/ChamiduDev" data-exturl="https://github.com/ChamiduDev">https://github.com/ChamiduDev</a></dd>
+            <dt>Project Repository</dt>
+            <dd><a href="https://github.com/ChamiduDev/Argon-Download-Manager" data-exturl="https://github.com/ChamiduDev/Argon-Download-Manager">https://github.com/ChamiduDev/Argon-Download-Manager</a></dd>
+          </dl>
+          <div class="inline">
+            <button type="button" class="btn" id="btnOpenLog"><span data-icon="file"></span>Open Log File</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="btnReset">Reset Defaults</button>
+      <div class="spacer"></div>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Save Settings</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Delete -->
+<dialog id="dlgDelete" class="modal narrow">
+  <form method="dialog">
+    <div class="modal-body">
+      <h2>Remove download?</h2>
+      <p class="muted break" id="delName"></p>
+      <label class="check"><input type="checkbox" id="delFiles">Also delete downloaded file(s) from disk</label>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn danger" value="ok">Remove</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Refresh link -->
+<dialog id="dlgRefresh" class="modal narrow">
+  <form method="dialog">
+    <div class="modal-body">
+      <h2>Refresh download link</h2>
+      <p class="muted">Paste a fresh URL. Downloaded data is kept.</p>
+      <input id="refreshUrl" type="text">
+    </div>
+    <div class="modal-foot">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn primary" value="ok">Update and resume</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Duplicate -->
+<dialog id="dlgDup" class="modal narrow">
+  <form method="dialog">
+    <div class="modal-body">
+      <h2>File already exists</h2>
+      <p class="muted break" id="dupName"></p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" value="skip">Skip</button>
+      <button class="btn" value="overwrite">Overwrite</button>
+      <button class="btn primary" value="rename">Rename</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Shutdown -->
+<dialog id="dlgShutdown" class="modal narrow">
+  <div class="modal-body center">
+    <div class="countdown"><span class="num" id="countNum">30</span></div>
+    <h2>Auto-Shutdown in <span id="countText">30</span>s</h2>
+    <p class="muted">All downloads have finished. Your PC will shut down.</p>
+    <button class="btn primary" id="btnCancelShutdown">Cancel Shutdown</button>
+  </div>
+</dialog>
+
+<div id="toasts" popover="manual" aria-live="polite"></div>
+
+<!-- Classic scripts so Wails embed works with no bundler. -->
+<script src="bridge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

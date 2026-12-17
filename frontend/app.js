@@ -1,0 +1,808 @@
+/* UI layer. Talks only to window.Backend. */
+(function () {
+  'use strict';
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /* ---------- icons ---------- */
+  const PATHS = {
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+    pause: '<path d="M8 5v14M16 5v14"/>', play: '<path d="M7 4.5v15l12-7.5z"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7.1 19.7l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.1 14H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.3 7.1l-.1-.1A2 2 0 1 1 7 4.2l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1A2 2 0 1 1 19.8 7l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/>',
+    gauge: '<path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/>',
+    video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>',
+    archive: '<path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM3 4h18v4H3zM10 12h4"/>',
+    app: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M4 9h16"/>',
+    music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    retry: '<path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/>',
+    link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
+    chevron: '<path d="m6 9 6 6 6-6"/>', down: '<path d="M12 4v12M6 11l6 6 6-6M5 21h14"/>',
+    arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>', arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    power: '<path d="M12 3v9M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+    check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+    magnet: '<path d="M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+    inbox: '<path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z"/>'
+  };
+  const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n] || PATHS.file}</svg>`;
+  $$('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
+
+  /* ---------- formatting ---------- */
+  const bytes = b => {
+    if (!b) return '0 B';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(4, Math.floor(Math.log(b) / Math.log(1024)));
+    return (b / 1024 ** i).toFixed(i > 1 ? (i > 2 ? 2 : 1) : 0) + ' ' + u[i];
+  };
+  const mbs = b => (b / 1048576).toFixed(2) + ' MB/s';
+  const eta = t => {
+    if (t.status !== 'downloading' || !t.speed) return '—';
+    const s = Math.ceil((t.size - t.downloaded) / t.speed);
+    return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+  };
+  const pct = (a, b) => b ? Math.min(100, a / b * 100) : 0;
+  const host = t => {
+    if (t.type === 'magnet') return 'DHT / trackers';
+    try { return new URL(t.url).hostname; } catch (e) { return 'local file'; }
+  };
+  const fmtSched = ms => {
+    const d = new Date(ms), now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return sameDay ? time : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time;
+  };
+  const toLocalInput = ms => {
+    const d = new Date(ms), pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  /* ---------- state ---------- */
+  const FILTERS = [
+    ['all', 'All', 'list', () => true],
+    ['downloading', 'Downloading', 'down', t => t.status === 'downloading' || t.status === 'queued'],
+    ['paused', 'Paused', 'pause', t => t.status === 'paused'],
+    ['completed', 'Completed', 'check', t => t.status === 'completed' || t.status === 'seeding'],
+    ['torrents', 'Torrents', 'magnet', t => t.type !== 'http']
+  ];
+  let tasks = [], settings = {}, filter = 'all', sysAccent = null, onceShutdown = false;
+  const cards = new Map();          // id -> { el, refs, ... }
+  const history = new Map();        // id -> speed samples
+  const totalHistory = Array(120).fill(0);
+
+  /* ---------- sparkline ---------- */
+  function spark(svg, data) {
+    const w = 120, h = 28, max = Math.max(...data, 1);
+    const pts = data.map((v, i) => `${(i / (data.length - 1) * w).toFixed(1)},${(h - 2 - v / max * (h - 4)).toFixed(1)}`).join(' ');
+    svg.innerHTML = `<polygon points="0,${h} ${pts} ${w},${h}"/><polyline points="${pts}"/>`;
+  }
+
+  /* ---------- sidebar ---------- */
+  $('#nav').innerHTML = FILTERS.map(([k, label, ic]) =>
+    `<button data-filter="${k}">${icon(ic)}<span>${label}</span><span class="count num"></span></button>`).join('');
+  $('#nav').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    filter = b.dataset.filter; render();
+  });
+
+  /* ---------- task cards ---------- */
+  function createCard(t) {
+    const el = document.createElement('article');
+    el.className = 'task'; el.dataset.id = t.id; el.draggable = true;
+    const ic = { Video: 'video', Archives: 'archive', Programs: 'app', Music: 'music' }[t.category] || 'file';
+    el.innerHTML = `
+      <div class="task-main" tabindex="0" role="button" aria-expanded="false">
+        <div class="ficon" data-cat="${esc(t.category)}">${icon(ic)}</div>
+        <div class="tbody">
+          <div class="title-row">
+            <span class="fname" title="${esc(t.name)}">${esc(t.name)}</span>
+            <span class="type-badge">${t.type.toUpperCase()}</span>
+            <span class="source">${esc(host(t))}</span>
+            <span class="status"></span>
+          </div>
+          <div class="bar"><i></i></div>
+          <div class="segments">${t.segments.map(() => '<span><i></i></span>').join('')}</div>
+          <div class="meta num"><span data-r="size"></span><span data-r="pct"></span><span data-r="speed"></span><span data-r="eta"></span><span data-r="sched" class="sched-chip" hidden></span><span data-r="err" class="err"></span></div>
+        </div>
+        <div class="actions"></div>
+      </div>
+      <div class="details"><div></div></div>`;
+    const card = { el, open: false, actionsKey: '', refs: {
+      main: $('.task-main', el), status: $('.status', el), bar: $('.bar>i', el), segs: $$('.segments span', el),
+      actions: $('.actions', el), size: $('[data-r=size]', el), pct: $('[data-r=pct]', el), speed: $('[data-r=speed]', el),
+      eta: $('[data-r=eta]', el), sched: $('[data-r=sched]', el), err: $('[data-r=err]', el), details: $('.details>div', el)
+    } };
+    cards.set(t.id, card);
+    return card;
+  }
+
+  function actionButtons(t) {
+    const b = (act, ic, label, cls = '') => `<button class="icon-btn ${cls}" data-act="${act}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
+    let h = b('up', 'arrowUp', 'Move up') + b('down', 'arrowDown', 'Move down');
+    if (['downloading', 'queued'].includes(t.status)) h += b('pause', 'pause', 'Pause');
+    if (t.status === 'seeding') h += b('pause', 'pause', 'Stop seeding');
+    if (t.status === 'paused') h += b('resume', 'play', 'Resume');
+    if (t.status === 'failed') h += b('retry', 'retry', 'Retry');
+    if (t.status === 'expired') h += b('refresh', 'link', 'Refresh link');
+    return h + b('folder', 'folder', 'Open folder') + b('delete', 'trash', 'Delete', 'danger') + b('toggle', 'chevron', 'Details', 'chev');
+  }
+
+  function patchCard(card, t) {
+    const r = card.refs, p = pct(t.downloaded, t.size), now = Date.now();
+    const mode = t.scheduleMode || 'none';
+    const isScheduled = t.status === 'queued' && (mode === 'day' || mode === 'night' || t.scheduleAt > now);
+    card.el.dataset.status = t.status;
+    card.el.dataset.scheduled = isScheduled ? '1' : '';
+    r.status.textContent = isScheduled ? (mode === 'day' ? 'Day Queue' : mode === 'night' ? 'Night Queue' : 'Scheduled')
+      : t.status === 'expired' ? 'Link expired' : t.status[0].toUpperCase() + t.status.slice(1);
+    r.bar.style.width = p + '%';
+    const segs = t.segments || [];
+    if (r.segs.length !== segs.length) {
+      $('.segments', card.el).innerHTML = segs.map(() => '<span><i></i></span>').join('');
+      r.segs = $$('.segments span', card.el);
+    }
+    segs.forEach((g, i) => {
+      const s = r.segs[i]; if (!s) return;
+      s.firstChild.style.width = pct(g.done, g.size) + '%';
+      s.classList.toggle('live', t.status === 'downloading' && g.done < g.size && (!t.sequential || segs.findIndex(x => x.done < x.size) === i));
+    });
+    r.size.textContent = `${bytes(t.downloaded)} / ${bytes(t.size)}`;
+    r.pct.textContent = p.toFixed(p > 99.999 ? 0 : 1) + '%';
+    r.speed.textContent = t.status === 'downloading' ? '↓ ' + mbs(t.speed) : t.status === 'seeding' ? '↑ ' + mbs(t.upSpeed) : '';
+    r.eta.textContent = t.status === 'downloading' ? 'ETA ' + eta(t) : '';
+    const schedParts = [];
+    if (mode === 'day') schedParts.push(`Day (${settings.dayStart || '07:00'}–${settings.dayEnd || '22:00'})`);
+    else if (mode === 'night') schedParts.push(`Night (${settings.nightStart || '22:00'}–${settings.nightEnd || '07:00'})`);
+    else if (t.scheduleAt > now) schedParts.push('Start ' + fmtSched(t.scheduleAt));
+    if (t.scheduleStop > now && t.status !== 'completed' && t.status !== 'seeding') schedParts.push('Stop ' + fmtSched(t.scheduleStop));
+    r.sched.hidden = !schedParts.length;
+    if (schedParts.length) r.sched.innerHTML = icon('clock') + '<span>' + esc(schedParts.join(' · ')) + '</span>';
+    r.err.textContent = t.error || '';
+    // Rebuild buttons only when the status changes, so hover and focus survive the 500ms updates.
+    if (card.actionsKey !== t.status) { r.actions.innerHTML = actionButtons(t); card.actionsKey = t.status; }
+    if (card.open) patchDetails(card, t);
+  }
+
+  function buildDetails(card, t) {
+    const torrent = t.type !== 'http';
+    const done = t.status === 'completed' || t.status === 'seeding';
+    const pkts = t.packets || [], segs = t.segments || [];
+    card.detailsKey = `${done}:${segs.length}:${pkts.length}`;
+    card.refs.details.innerHTML = `<div class="details-inner">
+      <dl class="kv">
+        <dt>${torrent ? 'Info-hash' : 'URL'}</dt><dd data-d="src"></dd>
+        <dt>Save path</dt><dd>${esc(t.savePath)}</dd>
+        <dt>Added</dt><dd>${new Date(t.addedAt).toLocaleString()}</dd>
+        <dt data-d="schedRow" hidden>Schedule</dt><dd data-d="sched" hidden></dd>
+        ${torrent ? '<dt>Seeds / Peers</dt><dd class="num" data-d="peers"></dd><dt>Uploaded</dt><dd class="num" data-d="up"></dd>' : ''}
+      </dl>
+      <svg class="spark spark-only big-spark" viewBox="0 0 120 28" preserveAspectRatio="none"></svg>
+      <div><small>${torrent ? 'Piece groups' : 'Segments'}</small>
+        <div class="seg-grid num">${t.segments.map((_, i) => `<div class="seg-cell"><span>#${i + 1}</span><span></span></div>`).join('')}</div></div>
+      ${pkts.length ? `<div class="pkt-section">
+        <div class="pkt-head">
+          <small>Packets / Blocks <span class="num muted" data-d="pktSummary"></span></small>
+          <div class="pkt-legend">
+            <span><i class="dot done"></i>Done</span>
+            <span><i class="dot active"></i>Active</span>
+            <span><i class="dot pending"></i>Pending</span>
+          </div>
+        </div>
+        <div class="pkt-map" role="grid" aria-label="Download packet map">
+          ${pkts.map(p => `<button type="button" class="pkt-cell" data-pkt="${p.index}" data-state="${p.state}"></button>`).join('')}
+        </div>
+        <div class="pkt-table-wrap">
+          <table class="pkt-table num">
+            <thead><tr><th>#</th><th>Seg</th><th>Offset</th><th>Size</th><th>Done</th><th>State</th></tr></thead>
+            <tbody>
+              ${pkts.map(p => `<tr data-pkt-row="${p.index}"><td>${p.index + 1}</td><td>S${p.segment + 1}</td><td>${bytes(p.offset)}</td><td>${bytes(p.size)}</td><td data-pkt-done></td><td><span class="pkt-state" data-pkt-state></span></td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>` : ''}
+      ${done ? `<div><small>Verify checksum</small>
+        <div class="checksum">
+          <select data-d="algo" aria-label="Algorithm"><option value="sha256">SHA-256</option><option value="md5">MD5</option></select>
+          <input type="text" data-d="expected" placeholder="Paste the expected hash (optional)" aria-label="Expected hash">
+          <button class="btn" data-act="verify">Verify</button>
+        </div>
+        <div class="verdict" data-d="verdict"></div></div>` : ''}
+    </div>`;
+  }
+
+  function patchDetails(card, t) {
+    const done = t.status === 'completed' || t.status === 'seeding';
+    const pkts = t.packets || [], segs = t.segments || [];
+    if (card.detailsKey !== `${done}:${segs.length}:${pkts.length}`) buildDetails(card, t);
+    const d = card.refs.details, set = (k, v) => { const n = $(`[data-d=${k}]`, d); if (n) n.textContent = v; };
+    set('src', t.type === 'http' ? t.url : t.infoHash);
+    set('peers', `${t.seeds} / ${t.peers}`);
+    set('up', `${bytes(t.uploaded)} (ratio ${(t.size ? t.uploaded / t.size : 0).toFixed(2)})`);
+    const schedParts = [];
+    if (t.scheduleMode === 'day') schedParts.push(`Day window (${settings.dayStart || '07:00'}–${settings.dayEnd || '22:00'})`);
+    else if (t.scheduleMode === 'night') schedParts.push(`Night window (${settings.nightStart || '22:00'}–${settings.nightEnd || '07:00'})`);
+    else if (t.scheduleAt) schedParts.push('Start: ' + new Date(t.scheduleAt).toLocaleString());
+    if (t.scheduleStop) schedParts.push('Stop: ' + new Date(t.scheduleStop).toLocaleString());
+    const schedRow = $('[data-d=schedRow]', d), schedVal = $('[data-d=sched]', d);
+    if (schedRow && schedVal) {
+      schedRow.hidden = schedVal.hidden = !schedParts.length;
+      schedVal.textContent = schedParts.join(' · ');
+    }
+    $$('.seg-cell span:last-child', d).forEach((n, i) => n.textContent = pct(t.segments[i].done, t.segments[i].size).toFixed(0) + '%');
+    if (pkts.length) {
+      let doneCount = 0, activeCount = 0;
+      const cells = $$('.pkt-cell', d), rows = $$('[data-pkt-row]', d);
+      pkts.forEach((p, i) => {
+        if (p.state === 'done') doneCount++;
+        else if (p.state === 'active') activeCount++;
+        const cell = cells[i], row = rows[i];
+        if (cell) {
+          cell.dataset.state = p.state;
+          cell.title = `#${p.index + 1} · Seg ${p.segment + 1} · ${bytes(p.offset)} + ${bytes(p.size)} · ${pct(p.done, p.size).toFixed(0)}% (${p.state})`;
+        }
+        if (row) {
+          row.dataset.state = p.state;
+          $('[data-pkt-done]', row).textContent = `${bytes(p.done)} (${pct(p.done, p.size).toFixed(0)}%)`;
+          const st = $('[data-pkt-state]', row);
+          st.textContent = p.state;
+          st.dataset.state = p.state;
+        }
+      });
+      set('pktSummary', `(${doneCount}/${pkts.length} done${activeCount ? `, ${activeCount} active` : ''})`);
+    }
+    const svg = $('.big-spark', d);
+    svg.style.display = t.status === 'downloading' ? '' : 'none';
+    spark(svg, history.get(t.id) || [0, 0]);
+  }
+
+  function toggle(id) {
+    const card = cards.get(id), t = tasks.find(x => x.id === id);
+    card.open = !card.open;
+    if (card.open) patchDetails(card, t);
+    card.el.classList.toggle('open', card.open);
+    card.refs.main.setAttribute('aria-expanded', card.open);
+  }
+
+  /* ---------- render ---------- */
+  function render() {
+    const list = $('#list');
+    const ids = new Set(tasks.map(t => t.id));
+    cards.forEach((c, id) => {
+      if (ids.has(id)) return;
+      cards.delete(id); history.delete(id);
+      c.el.classList.add('leaving'); setTimeout(() => c.el.remove(), 200);
+    });
+    const test = FILTERS.find(f => f[0] === filter)[3];
+    let prev = null, shown = 0;
+    const visibleCards = [];
+    tasks.forEach(t => {
+      const card = cards.get(t.id) || createCard(t);
+      patchCard(card, t);
+      const visible = test(t);
+      card.el.hidden = !visible;
+      if (visible) { shown++; visibleCards.push(card); }
+      // Move a node only if it is out of place (moving restarts animations).
+      let expected = prev ? prev.nextElementSibling : list.firstElementChild;
+      while (expected && expected.classList.contains('leaving')) expected = expected.nextElementSibling;
+      if (expected !== card.el) list.insertBefore(card.el, expected);
+      prev = card.el;
+    });
+    visibleCards.forEach((c, i) => {
+      const up = $('[data-act=up]', c.refs.actions), dn = $('[data-act=down]', c.refs.actions);
+      if (up) up.disabled = i === 0;
+      if (dn) dn.disabled = i === visibleCards.length - 1;
+    });
+    $$('#nav button').forEach(b => {
+      const f = FILTERS.find(x => x[0] === b.dataset.filter);
+      b.classList.toggle('active', f[0] === filter);
+      $('.count', b).textContent = tasks.filter(f[3]).length;
+    });
+    $('#viewTitle').textContent = filter === 'all' ? 'All downloads' : FILTERS.find(f => f[0] === filter)[1];
+    $('#viewCount').textContent = shown + (shown === 1 ? ' item' : ' items');
+    $('#empty').hidden = shown > 0;
+    const down = tasks.reduce((s, t) => s + t.speed, 0);
+    $('#sumActive').textContent = tasks.filter(t => t.status === 'downloading').length;
+    $('#sumDown').textContent = $('#topSpeed').textContent = mbs(down);
+    $('#sumUp').textContent = mbs(tasks.reduce((s, t) => s + t.upSpeed, 0));
+  }
+
+  function onUpdate(next) {
+    tasks = next || [];
+    render();
+  }
+  // Sample on a fixed clock so extra updates (pause, delete) don't distort the chart.
+  setInterval(() => {
+    totalHistory.push(tasks.reduce((s, t) => s + t.speed, 0)); totalHistory.shift();
+    spark($('#topSpark'), totalHistory);
+    tasks.forEach(t => {
+      const h = history.get(t.id) || Array(60).fill(0);
+      h.push(t.speed); h.shift(); history.set(t.id, h);
+    });
+  }, 500);
+
+  /* ---------- drag & drop prioritization ---------- */
+  let dragId = null, dropTarget = null, dropPos = '';
+  function clearDrop() {
+    if (dropTarget) dropTarget.classList.remove('drop-before', 'drop-after');
+    dropTarget = null; dropPos = '';
+  }
+  $('#list').addEventListener('dragstart', e => {
+    if (e.target.closest('button, input, select, textarea, .details-inner')) { e.preventDefault(); return; }
+    const el = e.target.closest('.task'); if (!el) return;
+    dragId = el.dataset.id;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  $('#list').addEventListener('dragover', e => {
+    if (!dragId) return;
+    const el = e.target.closest('.task');
+    if (!el || el.dataset.id === dragId) { clearDrop(); return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = el.getBoundingClientRect();
+    const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    if (dropTarget !== el || dropPos !== pos) {
+      clearDrop(); dropTarget = el; dropPos = pos;
+      el.classList.add(pos === 'before' ? 'drop-before' : 'drop-after');
+    }
+  });
+  $('#list').addEventListener('dragleave', e => {
+    if (!$('#list').contains(e.relatedTarget)) clearDrop();
+  });
+  $('#list').addEventListener('drop', e => {
+    e.preventDefault();
+    if (dragId && dropTarget && dropTarget.dataset.id !== dragId) {
+      const targetId = dropTarget.dataset.id, pos = dropPos;
+      clearDrop();
+      run(Backend.PrioritizeDownload(dragId, `${pos}:${targetId}`));
+    } else clearDrop();
+  });
+  $('#list').addEventListener('dragend', () => {
+    $$('.task.dragging', $('#list')).forEach(x => x.classList.remove('dragging'));
+    clearDrop(); dragId = null;
+  });
+
+  /* ---------- list actions ---------- */
+  $('#list').addEventListener('click', async e => {
+    const el = e.target.closest('.task'); if (!el) return;
+    const id = el.dataset.id, t = tasks.find(x => x.id === id); if (!t) return;
+    const pktCell = e.target.closest('[data-pkt]');
+    if (pktCell) {
+      const row = $(`[data-pkt-row="${pktCell.dataset.pkt}"]`, el);
+      if (row) {
+        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+      }
+      return;
+    }
+    const btn = e.target.closest('[data-act]');
+    if (!btn) { if (e.target.closest('.task-main')) toggle(id); return; }
+    const act = btn.dataset.act;
+    if (act === 'toggle') toggle(id);
+    if (act === 'up') run(Backend.PrioritizeDownload(id, 'up'));
+    if (act === 'down') run(Backend.PrioritizeDownload(id, 'down'));
+    if (act === 'pause') run(Backend.PauseDownload(id));
+    if (act === 'resume') run(Backend.ResumeDownload(id));
+    if (act === 'retry') run(Backend.RetryDownload(id));
+    if (act === 'folder') run(Backend.OpenFolder(id));
+    if (act === 'delete') {
+      $('#delName').textContent = t.name; $('#delFiles').checked = false;
+      if (await ask('#dlgDelete') === 'ok') run(Backend.RemoveDownload(id, $('#delFiles').checked));
+    }
+    if (act === 'refresh') {
+      $('#refreshUrl').value = t.url;
+      const answer = await ask('#dlgRefresh'), url = normalizeUrl($('#refreshUrl').value);
+      if (answer === 'ok' && /^https?:\/\//i.test(url)) run(Backend.RefreshLink(id, url));
+      else if (answer === 'ok') toast('Link not updated', 'Enter an http or https URL.');
+    }
+    if (act === 'verify') {
+      const out = $('[data-d=verdict]', el), algo = $('[data-d=algo]', el).value, expected = $('[data-d=expected]', el).value;
+      out.className = 'verdict'; out.textContent = 'Computing…'; btn.disabled = true;
+      try {
+        const r = await Backend.VerifyChecksum(id, algo, expected);
+        out.className = 'verdict ' + (r.match === true ? 'ok' : r.match === false ? 'bad' : '');
+        out.textContent = (r.match === true ? '✓ Match: ' : r.match === false ? '✗ Mismatch. Actual: ' : 'Computed: ') + r.actual
+          + (Backend.isMock ? ' (simulated hash)' : '');
+      } catch (err) { out.className = 'verdict bad'; out.textContent = String(err); }
+      btn.disabled = false;
+    }
+  });
+  $('#list').addEventListener('keydown', e => {
+    if (!e.target.classList.contains('task-main') || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault(); toggle(e.target.closest('.task').dataset.id);
+  });
+
+  /* ---------- helpers: errors, dialogs, toasts ---------- */
+  const run = p => Promise.resolve(p).catch(err => toast('Something went wrong', String(err)));
+  const ask = sel => new Promise(resolve => {
+    const d = $(sel);
+    d.returnValue = '';
+    d.addEventListener('close', () => resolve(d.returnValue), { once: true });
+    d.showModal();
+  });
+  $$('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+
+  function toast(title, message, actions = [], ms = 4500) {
+    const box = $('#toasts'), el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = `<b>${esc(title)}</b><p>${esc(message)}</p>`;
+    const close = () => { el.remove(); if (!box.children.length && box.matches(':popover-open')) box.hidePopover(); };
+    if (actions.length) {
+      const row = document.createElement('div'); row.className = 'inline';
+      actions.forEach(([label, fn, cls]) => {
+        const b = document.createElement('button');
+        b.className = 'btn small ' + (cls || ''); b.textContent = label;
+        b.onclick = () => { close(); if (fn) fn(); };
+        row.append(b);
+      });
+      el.append(row);
+    }
+    box.append(el);
+    while (box.children.length > 3) box.firstElementChild.remove();
+    // Re-open so toasts stay above any open modal.
+    if (box.showPopover) { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); }
+    setTimeout(close, ms);
+  }
+
+  /* ---------- theme and preferences ---------- */
+  function applyAccent(s) {
+    const hex = s.accentMode === 'system' ? (sysAccent || s.accentColor || '#3b6cf6') : (s.accentColor || '#3b6cf6');
+    const root = document.documentElement;
+    root.style.setProperty('--accent', hex);
+    root.style.setProperty('--accent-soft', `color-mix(in srgb, ${hex} 14%, transparent)`);
+  }
+  function applySettings(s) {
+    document.documentElement.dataset.theme = s.theme;
+    try { localStorage.setItem('fg.theme', s.theme); } catch (e) {}
+    applyAccent(s);
+    document.body.classList.toggle('compact', s.compact);
+    document.body.classList.toggle('no-segments', !s.showSegments);
+    document.body.classList.toggle('no-spark', !s.showSparkline);
+    $('#btnTheme').innerHTML = icon(s.theme === 'dark' ? 'sun' : 'moon');
+    // In Wails, also sync the native window chrome.
+    if (!Backend.isMock && window.runtime) (s.theme === 'dark' ? window.runtime.WindowSetDarkTheme : window.runtime.WindowSetLightTheme)?.();
+    renderSpeedSelect(s.downLimit);
+    const badge = $('#schedBadge');
+    badge.textContent = s.autoShutdown ? 'Auto-shutdown armed' : onceShutdown ? 'One-time shutdown armed' : `Day ${s.dayStart || '07:00'} · Night ${s.nightStart || '22:00'}`;
+    badge.classList.toggle('on', !!(s.autoShutdown || onceShutdown));
+  }
+  function renderSpeedSelect(current) {
+    const opts = [0, 500, 2048, 5120];
+    if (!opts.includes(current)) opts.push(current);
+    $('#speedLimit').innerHTML = opts.map(v =>
+      `<option value="${v}">${v === 0 ? 'Unlimited' : v >= 1024 && v % 1024 === 0 ? v / 1024 + ' MB/s' : v + ' KB/s'}</option>`).join('');
+    $('#speedLimit').value = current;
+  }
+  async function save(patch) {
+    settings = await Backend.SaveSettings({ ...settings, ...patch });
+    applySettings(settings);
+  }
+  $('#btnTheme').onclick = () => run(save({ theme: settings.theme === 'dark' ? 'light' : 'dark' }));
+  $('#speedLimit').onchange = e => run(save({ downLimit: Number(e.target.value) }));
+  $('#btnPauseAll').onclick = () => run(Backend.PauseAll());
+  $('#btnResumeAll').onclick = () => run(Backend.ResumeAll());
+
+  /* ---------- settings window ---------- */
+  const form = $('#formSettings');
+  const fields = () => $$('[name]', form);
+  const fillForm = s => {
+    fields().forEach(f => { if (f.type === 'checkbox') f.checked = !!s[f.name]; else f.value = s[f.name] ?? ''; });
+    const useSys = (s.accentMode || 'system') === 'system';
+    $('#setAccentSystem').checked = useSys;
+    $$('.swatch', form).forEach(b => b.classList.toggle('active', b.dataset.swatch.toLowerCase() === String(s.accentColor || '').toLowerCase()));
+  };
+  const readForm = () => ({
+    ...Object.fromEntries(fields().map(f => {
+      if (f.type === 'checkbox') return [f.name, f.checked];
+      if (f.type !== 'number') return [f.name, f.value];
+      const n = f.value === '' ? settings[f.name] : Number(f.value);
+      return [f.name, Math.min(f.max === '' ? Infinity : +f.max, Math.max(+f.min || 0, n))];
+    })),
+    accentMode: $('#setAccentSystem').checked ? 'system' : 'custom'
+  });
+  $('#setAccentSystem').onchange = async e => {
+    if (e.target.checked) sysAccent = await Backend.GetSystemAccentColor().catch(() => sysAccent || '#3b6cf6');
+    applySettings({ ...settings, ...readForm() });
+  };
+  form.accentColor.addEventListener('input', () => {
+    $('#setAccentSystem').checked = false;
+    $$('.swatch', form).forEach(x => x.classList.toggle('active', x.dataset.swatch.toLowerCase() === form.accentColor.value.toLowerCase()));
+    applySettings({ ...settings, ...readForm() });
+  });
+  $$('.swatch', form).forEach(b => b.onclick = () => {
+    $('#setAccentSystem').checked = false;
+    form.accentColor.value = b.dataset.swatch;
+    $$('.swatch', form).forEach(x => x.classList.toggle('active', x === b));
+    applySettings({ ...settings, ...readForm() });
+  });
+  function showTab(name) {
+    $$('#setTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    $$('[data-pane]', form).forEach(p => p.hidden = p.dataset.pane !== name);
+  }
+  $('#setTabs').onclick = e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
+  $('#btnSettings').onclick = async () => {
+    fillForm(settings); showTab('appearance'); $('#dlgSettings').showModal();
+    const st = await Backend.GetExtensionStatus();
+    $('#extDot').classList.toggle('ok', st.connected);
+    $('#extStatus').textContent = st.connected ? `Listening on port ${st.port}${Backend.isMock ? ' (simulated)' : ''}` : 'Extension not connected';
+  };
+  // Appearance changes preview live; closing without saving restores them.
+  form.addEventListener('change', e => { if (e.target.closest('[data-pane=appearance]')) applySettings({ ...settings, ...readForm() }); });
+  $('#dlgSettings').addEventListener('close', () => applySettings(settings));
+  form.onsubmit = async e => {
+    e.preventDefault();
+    await run(save(readForm()));
+    $('#dlgSettings').close(); toast('Settings saved', 'Your preferences have been applied.');
+  };
+  $('#btnReset').onclick = async () => {
+    const d = await Backend.GetDefaultSettings();
+    fillForm(d); applySettings(d);
+    toast('Defaults restored in the form', 'Press Save Settings to keep them.');
+  };
+  $('#btnBrowseDefault').onclick = async () => {
+    const dir = await Backend.SelectFolder(form.saveDir.value); if (dir) form.saveDir.value = dir;
+  };
+  $('#btnOpenLog').onclick = () => run(Backend.OpenLogFile());
+  $$('[data-exturl]', form).forEach(a => a.onclick = e => {
+    e.preventDefault();
+    run(Backend.OpenExternalURL(a.dataset.exturl));
+  });
+
+  /* ---------- new download ---------- */
+  let newTab = 'single', torrent = null, inspected = null, inspectSeq = 0, inspectTimer;
+  function normalizeUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^magnet:\?/i.test(s)) return s;
+    if (!/^https?:\/\//i.test(s)) return '';
+    const fixed = s.replace(/ /g, '%20');
+    try {
+      const parsed = new URL(fixed);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname ? fixed : '';
+    } catch (e) { return ''; }
+  }
+  const sourceType = u => {
+    const norm = normalizeUrl(u);
+    if (!norm) return null;
+    return /^magnet:\?/i.test(norm) ? 'magnet' : /\.torrent($|\?)/i.test(norm) ? 'torrent' : 'http';
+  };
+
+  function setNewTab(name) {
+    newTab = name;
+    $$('[data-newtab]').forEach(b => b.classList.toggle('active', b.dataset.newtab === name));
+    $$('[data-newpane]').forEach(p => p.hidden = p.dataset.newpane !== name);
+    $('#newError').hidden = true;
+    updateNewState();
+  }
+  $$('[data-newtab]').forEach(b => b.onclick = () => setNewTab(b.dataset.newtab));
+
+  function updateNewState() {
+    const type = torrent ? 'torrent' : sourceType($('#inUrl').value.trim());
+    const isTorrent = newTab === 'single' && (type === 'torrent' || type === 'magnet');
+    const sched = $('#inScheduleMode').value !== 'none';
+    $('#typeBadge').textContent = type ? type.toUpperCase() : 'Auto';
+    $('#inSequential').disabled = !isTorrent;
+    $('#btnAdd').textContent = newTab === 'batch' ? (sched ? 'Schedule all' : 'Add all') : (sched ? 'Schedule download' : 'Start download');
+  }
+
+  // Debounced; a sequence number discards answers for a link the user has since changed.
+  function inspect() {
+    clearTimeout(inspectTimer);
+    const mine = ++inspectSeq, url = $('#inUrl').value.trim(), type = sourceType(url);
+    inspected = null; $('#fileList').hidden = true; updateNewState();
+    if (!torrent && type !== 'magnet' && type !== 'torrent') return;
+    inspectTimer = setTimeout(async () => {
+      try {
+        const info = await Backend.InspectSource(torrent ? { torrentName: torrent.name, torrentData: torrent.data } : { url });
+        if (mine !== inspectSeq) return;
+        inspected = info;
+        $('#fileList').innerHTML = `<label class="head"><input type="checkbox" data-all checked><span>Select files</span><small class="num" data-total></small></label>`
+          + info.files.map(f => `<label><input type="checkbox" data-file="${f.index}" checked><span>${esc(f.path)}</span><small class="num">${bytes(f.size)}</small></label>`).join('');
+        $('#fileList').hidden = false; updateTotal();
+      } catch (err) { if (mine === inspectSeq) showError('Could not read the torrent: ' + err); }
+    }, 300);
+  }
+  const selected = () => $$('#fileList [data-file]:checked').map(c => inspected.files.find(f => f.index === +c.dataset.file));
+  function updateTotal() {
+    const sel = selected(), all = $('#fileList [data-all]');
+    all.checked = sel.length === inspected.files.length;
+    all.indeterminate = sel.length > 0 && !all.checked;
+    $('#fileList [data-total]').textContent = `${sel.length} of ${inspected.files.length} · ${bytes(sel.reduce((s, f) => s + f.size, 0))}`;
+  }
+  $('#fileList').onchange = e => {
+    if (e.target.hasAttribute('data-all')) $$('#fileList [data-file]').forEach(c => c.checked = e.target.checked);
+    updateTotal();
+  };
+
+  // Expands [01-12] and [a-d]; several ranges per line multiply. Returns at most `limit` links.
+  function expand(line, limit = 500) {
+    const m = /\[(\d+)-(\d+)\]|\[([a-z])-([a-z])\]/i.exec(line);
+    if (!m) return [line];
+    const num = m[1] !== undefined;
+    let a = num ? +m[1] : m[3].charCodeAt(0), b = num ? +m[2] : m[4].charCodeAt(0);
+    if (a > b) [a, b] = [b, a];
+    const out = [];
+    for (let i = a; i <= b && out.length < limit; i++) {
+      const v = num ? String(i).padStart(m[1].length, '0') : String.fromCharCode(i);
+      out.push(...expand(line.slice(0, m.index) + v + line.slice(m.index + m[0].length), limit - out.length));
+    }
+    return out;
+  }
+  function batchLinks() {
+    const out = [];
+    for (const line of $('#inBatch').value.split('\n').map(s => s.trim()).filter(Boolean)) {
+      if (out.length >= 500) break;
+      out.push(...expand(line, 500 - out.length));
+    }
+    return { valid: out.filter(sourceType), invalid: out.filter(u => !sourceType(u)).length };
+  }
+  $('#inBatch').oninput = () => {
+    const { valid, invalid } = batchLinks();
+    $('#batchPreview').textContent = `${valid.length} link${valid.length === 1 ? '' : 's'}${valid.length >= 500 ? ' (limit)' : ''}${invalid ? `, ${invalid} invalid` : ''}`
+      + (valid.length > 1 ? ` · first: ${valid[0].split('/').pop()} · last: ${valid[valid.length - 1].split('/').pop()}` : '');
+  };
+
+  function openNew(url = '') {
+    if ($('#dlgNew').open) return;
+    $('#formNew').reset(); torrent = null;
+    $('#torrentName').textContent = 'No file selected';
+    $('#batchPreview').textContent = '0 links';
+    $('#inDir').value = settings.saveDir || '';
+    $('#inSegments').value = $('#segVal').textContent = settings.segments || 8;
+    $('#inUrl').value = url;
+    $('#inScheduleMode').value = 'none';
+    $('#scheduleFields').hidden = true;
+    setNewTab('single'); inspect();
+    $('#dlgNew').showModal(); $('#inUrl').focus();
+  }
+  $('#btnNew').onclick = () => openNew();
+  $('#inUrl').oninput = () => { torrent = null; $('#inTorrent').value = ''; $('#torrentName').textContent = 'No file selected'; $('#newError').hidden = true; inspect(); };
+  $('#inSegments').oninput = e => $('#segVal').textContent = e.target.value;
+  $('#inScheduleMode').onchange = e => {
+    const mode = e.target.value;
+    $('#scheduleFields').hidden = mode !== 'custom';
+    if (mode === 'custom' && !$('#inScheduleAt').value) $('#inScheduleAt').value = toLocalInput(Date.now() + 15 * 60 * 1000);
+    $('#newError').hidden = true;
+    updateNewState();
+  };
+  $('#btnBrowse').onclick = async () => { const dir = await Backend.SelectFolder($('#inDir').value); if (dir) $('#inDir').value = dir; };
+  $('#btnTorrent').onclick = () => $('#inTorrent').click();
+  $('#inTorrent').onchange = e => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      torrent = { name: file.name, data: reader.result.split(',')[1] || '' };  // base64 for Go
+      $('#inUrl').value = ''; $('#torrentName').textContent = file.name; inspect();
+    };
+    reader.readAsDataURL(file);
+  };
+
+  function showError(msg) { const p = $('#newError'); p.textContent = msg; p.hidden = false; }
+
+  $('#formNew').onsubmit = async e => {
+    e.preventDefault();
+    const scheduleMode = $('#inScheduleMode').value;
+    let scheduleAt = 0, scheduleStop = 0;
+    if (scheduleMode === 'custom') {
+      scheduleAt = $('#inScheduleAt').value ? new Date($('#inScheduleAt').value).getTime() : 0;
+      if (!scheduleAt || Number.isNaN(scheduleAt)) return showError('Choose a valid scheduled start date and time.');
+      if ($('#inScheduleStop').value) {
+        scheduleStop = new Date($('#inScheduleStop').value).getTime();
+        if (Number.isNaN(scheduleStop) || scheduleStop <= scheduleAt) return showError('Scheduled stop time must be after the start time.');
+      }
+    }
+    const common = { dir: $('#inDir').value.trim() || settings.saveDir, segments: +$('#inSegments').value,
+      headers: $('#inHeaders').value, cookies: $('#inCookies').value, scheduleMode, scheduleAt, scheduleStop };
+    let requests;
+    if (newTab === 'batch') {
+      const { valid } = batchLinks();
+      if (!valid.length) return showError('Add at least one http, https or magnet link.');
+      requests = valid.map(url => ({ ...common, url: normalizeUrl(url) }));
+    } else {
+      const url = normalizeUrl($('#inUrl').value), type = sourceType(url);
+      if (!torrent && !type) return showError('Enter an http, https or magnet link, or choose a .torrent file.');
+      const req = { ...common, url, name: $('#inName').value.trim().replace(/[\\/]/g, '_') };
+      if (torrent || type !== 'http') {
+        if (!inspected) return showError('Still reading the file list. Try again in a moment.');
+        const files = selected();
+        if (!files.length) return showError('Select at least one file.');
+        Object.assign(req, { name: req.name || inspected.name, selectedFiles: files.map(f => f.index),
+          size: files.reduce((s, f) => s + f.size, 0), sequential: $('#inSequential').checked });
+        if (torrent) Object.assign(req, { torrentName: torrent.name, torrentData: torrent.data });
+      }
+      requests = [req];
+    }
+    $('#btnAdd').disabled = true;
+    try {
+      const res = await Backend.AddDownloads(requests);
+      $('#dlgNew').close();
+      let added = res.added;
+      for (const dup of res.duplicates || []) {
+        $('#dupName').textContent = dup.name;
+        const choice = await ask('#dlgDup');
+        if (choice === 'rename' || choice === 'overwrite') added += (await Backend.AddDownloads([{ ...dup, onDuplicate: choice }])).added;
+      }
+      if (added) toast('Added to queue', added === 1 ? '1 download added.' : added + ' downloads added.');
+    } catch (err) { showError(String(err)); }
+    finally { $('#btnAdd').disabled = false; }
+  };
+
+  function syncOnceShutdown(on) {
+    onceShutdown = !!on;
+    const btn = $('#btnOnceShutdown');
+    if (btn) {
+      btn.classList.toggle('armed', onceShutdown);
+      btn.setAttribute('aria-pressed', String(onceShutdown));
+    }
+    applySettings(settings);
+  }
+  $('#btnOnceShutdown').onclick = async () => {
+    const next = !onceShutdown;
+    try {
+      await Backend.SetOneTimeShutdown(next);
+      syncOnceShutdown(next);
+    } catch (err) { toast('Something went wrong', String(err)); }
+  };
+
+  /* ---------- shutdown warning ---------- */
+  let countdown;
+  function showShutdown({ seconds }) {
+    syncOnceShutdown(false);
+    clearInterval(countdown);
+    const end = Date.now() + seconds * 1000;
+    const paint = () => {
+      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      $('#countNum').textContent = $('#countText').textContent = left;
+      $('.countdown').style.setProperty('--p', left / seconds * 100 + '%');
+    };
+    paint(); countdown = setInterval(paint, 250);
+    if (!$('#dlgShutdown').open) $('#dlgShutdown').showModal();
+  }
+  function endShutdown() { clearInterval(countdown); $('#dlgShutdown').close(); }
+  async function cancelShutdown() {
+    await run(Backend.CancelShutdown()); endShutdown();
+    toast('Shutdown cancelled', 'Your PC will stay on.');
+  }
+  $('#btnCancelShutdown').onclick = cancelShutdown;
+  $('#dlgShutdown').addEventListener('cancel', e => { e.preventDefault(); cancelShutdown(); });
+
+  /* ---------- global ---------- */
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !$('dialog[open]')) { e.preventDefault(); openNew(); }
+  });
+  if (Backend.isMock) {
+    $('#simPanel').hidden = false;
+    $('#simPanel').onclick = e => { if (e.target.dataset.sim) window.MockBackend.simulate(e.target.dataset.sim); };
+  }
+
+  Backend.on('downloads:update', onUpdate);
+  Backend.on('download:completed', t => toast('Download complete', t.name));
+  Backend.on('app:notice', n => toast(n.title, n.message));
+  Backend.on('shutdown:warning', showShutdown);
+  Backend.on('shutdown:once', syncOnceShutdown);
+  Backend.on('shutdown:executed', () => { endShutdown(); toast('Shutdown (simulated)', 'The PC would power off now.'); });
+  Backend.on('clipboard:link', ({ url }) => {
+    if (settings.clipboard) toast('Clipboard Link Detected', url, [['Dismiss'], ['Download', () => openNew(url), 'primary']], 9000);
+  });
+
+  (async function init() {
+    try {
+      sysAccent = await Backend.GetSystemAccentColor().catch(() => '#3b6cf6');
+      onceShutdown = !!(await Backend.GetOneTimeShutdown().catch(() => false));
+      settings = (await Backend.GetSettings()) || {};
+      // The header toggle's saved choice wins over the backend default on first load.
+      try { settings.theme = localStorage.getItem('fg.theme') || settings.theme || 'dark'; } catch (e) {}
+      syncOnceShutdown(onceShutdown);
+      onUpdate(await Backend.GetDownloads());
+      Backend.start();
+    } catch (err) {
+      toast('Backend unavailable', String(err));
+    }
+  })();
+})();

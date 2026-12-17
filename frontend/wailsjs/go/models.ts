@@ -1,0 +1,348 @@
+export namespace types {
+	
+	export class Request {
+	    url: string;
+	    name: string;
+	    dir: string;
+	    segments: number;
+	    headers: string;
+	    cookies: string;
+	    sequential: boolean;
+	    selectedFiles: number[];
+	    size: number;
+	    torrentName: string;
+	    torrentData: string;
+	    onDuplicate: string;
+	    scheduleMode: string;
+	    scheduleAt: number;
+	    scheduleStop: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Request(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.name = source["name"];
+	        this.dir = source["dir"];
+	        this.segments = source["segments"];
+	        this.headers = source["headers"];
+	        this.cookies = source["cookies"];
+	        this.sequential = source["sequential"];
+	        this.selectedFiles = source["selectedFiles"];
+	        this.size = source["size"];
+	        this.torrentName = source["torrentName"];
+	        this.torrentData = source["torrentData"];
+	        this.onDuplicate = source["onDuplicate"];
+	        this.scheduleMode = source["scheduleMode"];
+	        this.scheduleAt = source["scheduleAt"];
+	        this.scheduleStop = source["scheduleStop"];
+	    }
+	}
+	export class AddResult {
+	    added: number;
+	    duplicates: Request[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AddResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.added = source["added"];
+	        this.duplicates = this.convertValues(source["duplicates"], Request);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ChecksumResult {
+	    actual: string;
+	    match?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChecksumResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.actual = source["actual"];
+	        this.match = source["match"];
+	    }
+	}
+	export class Packet {
+	    index: number;
+	    segment: number;
+	    offset: number;
+	    size: number;
+	    done: number;
+	    state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Packet(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.segment = source["segment"];
+	        this.offset = source["offset"];
+	        this.size = source["size"];
+	        this.done = source["done"];
+	        this.state = source["state"];
+	    }
+	}
+	export class Segment {
+	    size: number;
+	    done: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Segment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.size = source["size"];
+	        this.done = source["done"];
+	    }
+	}
+	export class Download {
+	    id: string;
+	    name: string;
+	    url: string;
+	    type: string;
+	    category: string;
+	    size: number;
+	    downloaded: number;
+	    speed: number;
+	    upSpeed: number;
+	    uploaded: number;
+	    status: string;
+	    error: string;
+	    savePath: string;
+	    infoHash: string;
+	    seeds: number;
+	    peers: number;
+	    sequential: boolean;
+	    addedAt: number;
+	    scheduleMode: string;
+	    scheduleAt: number;
+	    scheduleStop: number;
+	    segments: Segment[];
+	    packets: Packet[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Download(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.url = source["url"];
+	        this.type = source["type"];
+	        this.category = source["category"];
+	        this.size = source["size"];
+	        this.downloaded = source["downloaded"];
+	        this.speed = source["speed"];
+	        this.upSpeed = source["upSpeed"];
+	        this.uploaded = source["uploaded"];
+	        this.status = source["status"];
+	        this.error = source["error"];
+	        this.savePath = source["savePath"];
+	        this.infoHash = source["infoHash"];
+	        this.seeds = source["seeds"];
+	        this.peers = source["peers"];
+	        this.sequential = source["sequential"];
+	        this.addedAt = source["addedAt"];
+	        this.scheduleMode = source["scheduleMode"];
+	        this.scheduleAt = source["scheduleAt"];
+	        this.scheduleStop = source["scheduleStop"];
+	        this.segments = this.convertValues(source["segments"], Segment);
+	        this.packets = this.convertValues(source["packets"], Packet);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExtensionStatus {
+	    connected: boolean;
+	    port: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExtensionStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.connected = source["connected"];
+	        this.port = source["port"];
+	    }
+	}
+	export class InspectFile {
+	    index: number;
+	    path: string;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new InspectFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	    }
+	}
+	export class InspectRequest {
+	    url: string;
+	    torrentName: string;
+	    torrentData: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new InspectRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.torrentName = source["torrentName"];
+	        this.torrentData = source["torrentData"];
+	    }
+	}
+	export class InspectResult {
+	    name: string;
+	    files: InspectFile[];
+	
+	    static createFrom(source: any = {}) {
+	        return new InspectResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.files = this.convertValues(source["files"], InspectFile);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	export class Settings {
+	    theme: string;
+	    accentMode: string;
+	    accentColor: string;
+	    compact: boolean;
+	    showSegments: boolean;
+	    showSparkline: boolean;
+	    saveDir: string;
+	    segments: number;
+	    duplicate: string;
+	    categorize: boolean;
+	    downLimit: number;
+	    upLimit: number;
+	    maxActive: number;
+	    scheduleOn: boolean;
+	    scheduleStart: string;
+	    scheduleStop: string;
+	    dayStart: string;
+	    dayEnd: string;
+	    nightStart: string;
+	    nightEnd: string;
+	    autoShutdown: boolean;
+	    stopSeeding: boolean;
+	    seedRatio: number;
+	    dht: boolean;
+	    pex: boolean;
+	    extPort: number;
+	    clipboard: boolean;
+	    tray: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.theme = source["theme"];
+	        this.accentMode = source["accentMode"];
+	        this.accentColor = source["accentColor"];
+	        this.compact = source["compact"];
+	        this.showSegments = source["showSegments"];
+	        this.showSparkline = source["showSparkline"];
+	        this.saveDir = source["saveDir"];
+	        this.segments = source["segments"];
+	        this.duplicate = source["duplicate"];
+	        this.categorize = source["categorize"];
+	        this.downLimit = source["downLimit"];
+	        this.upLimit = source["upLimit"];
+	        this.maxActive = source["maxActive"];
+	        this.scheduleOn = source["scheduleOn"];
+	        this.scheduleStart = source["scheduleStart"];
+	        this.scheduleStop = source["scheduleStop"];
+	        this.dayStart = source["dayStart"];
+	        this.dayEnd = source["dayEnd"];
+	        this.nightStart = source["nightStart"];
+	        this.nightEnd = source["nightEnd"];
+	        this.autoShutdown = source["autoShutdown"];
+	        this.stopSeeding = source["stopSeeding"];
+	        this.seedRatio = source["seedRatio"];
+	        this.dht = source["dht"];
+	        this.pex = source["pex"];
+	        this.extPort = source["extPort"];
+	        this.clipboard = source["clipboard"];
+	        this.tray = source["tray"];
+	    }
+	}
+
+}
+

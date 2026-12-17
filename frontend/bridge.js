@@ -1,0 +1,33 @@
+/* The only file that knows whether it is talking to Wails or to the simulator.
+   The UI calls Backend.<Method>() and Backend.on(event, handler). */
+(function () {
+  'use strict';
+  const METHODS = [
+    'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetSystemAccentColor', 'GetExtensionStatus',
+    'InspectSource', 'AddDownloads', 'PauseDownload', 'ResumeDownload', 'PauseAll', 'ResumeAll',
+    'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'SelectFolder',
+    'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
+    'OpenLogFile', 'OpenExternalURL'
+  ];
+  const wails = window.go && ((window.go.app && window.go.app.App) || (window.go.main && window.go.main.App));
+  const mock = window.MockBackend;
+  const Backend = { isMock: !wails };
+
+  METHODS.forEach(name => {
+    Backend[name] = wails
+      ? (...args) => wails[name](...args)
+      : (...args) => {
+          if (!mock || !mock.api) return Promise.reject(new Error('No backend available (neither Wails nor MockBackend is loaded).'));
+          return mock.api[name](...args);
+        };
+  });
+
+  // Events: downloads:update, download:completed, clipboard:link,
+  //         shutdown:warning, shutdown:executed, app:notice
+  Backend.on = (event, handler) => wails
+    ? window.runtime.EventsOn(event, handler)
+    : (mock ? mock.on(event, handler) : undefined);
+
+  Backend.start = () => { if (!wails && mock) mock.start(); };
+  window.Backend = Backend;
+})();

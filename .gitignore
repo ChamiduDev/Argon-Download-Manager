@@ -1,0 +1,30 @@
+# Compiled binaries & Wails build outputs
+/build/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Temporary & runtime data files
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.fgpart
+*.part
+
+# Environment & secrets
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

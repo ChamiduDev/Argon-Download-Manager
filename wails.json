@@ -1,0 +1,17 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Argon Download Manager",
+  "outputfilename": "argon-download-manager",
+  "frontend:install": "",
+  "frontend:build": "",
+  "wailsjsdir": "./frontend",
+  "author": {
+    "name": "Argon"
+  },
+  "info": {
+    "productName": "Argon Download Manager",
+    "productVersion": "1.0.0",
+    "companyName": "Argon",
+    "comments": "Fast multi-segment HTTP and BitTorrent download manager"
+  }
+}
