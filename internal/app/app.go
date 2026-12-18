@@ -287,6 +287,12 @@ func (a *App) EmitOneTimeShutdown(enabled bool) {
 	}
 }
 
+func (a *App) EmitSettingsUpdated(cfg types.Settings) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "settings:updated", cfg)
+	}
+}
+
 /* ---------- Wails-bound API methods ---------- */
 
 func (a *App) GetDownloads() []types.Download {
@@ -301,6 +307,20 @@ func (a *App) GetSettings() types.Settings {
 		return types.DefaultSettings()
 	}
 	return a.mgr.Settings()
+}
+
+func (a *App) GetBoostSpeed() bool {
+	if a.mgr == nil {
+		return false
+	}
+	return a.mgr.GetBoostSpeed()
+}
+
+func (a *App) SetBoostSpeed(enabled bool) error {
+	if a.mgr == nil {
+		return nil
+	}
+	return a.mgr.SetBoostSpeed(enabled)
 }
 
 func (a *App) GetAppVersion() string {

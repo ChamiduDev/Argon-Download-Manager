@@ -163,6 +163,7 @@ type Settings struct {
 	Clipboard       bool    `json:"clipboard"`
 	Tray            bool    `json:"tray"`
 	LaunchAtStartup bool    `json:"launchAtStartup"`
+	BoostSpeed      bool    `json:"boostSpeed"`
 }
 
 func DefaultSettings() Settings {
@@ -200,5 +201,6 @@ func DefaultSettings() Settings {
 		ExtPort:       6800,
 		Clipboard:     true,
 		Tray:          true,
+		BoostSpeed:    false,
 	}
 }

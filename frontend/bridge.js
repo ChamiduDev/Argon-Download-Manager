@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   const METHODS = [
-    'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetSystemAccentColor', 'GetExtensionStatus',
+    'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetBoostSpeed', 'SetBoostSpeed', 'GetSystemAccentColor', 'GetExtensionStatus',
     'InspectSource', 'AddDownloads', 'PauseDownload', 'ResumeDownload', 'PauseAll', 'ResumeAll',
     'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',

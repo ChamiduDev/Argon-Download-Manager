@@ -26,6 +26,7 @@ func (noopEmitter) EmitDownloadCompleted(types.Download) {}
 func (noopEmitter) EmitNotice(string, string)            {}
 func (noopEmitter) EmitAllFinished()                     {}
 func (noopEmitter) EmitOneTimeShutdown(bool)             {}
+func (noopEmitter) EmitSettingsUpdated(types.Settings)   {}
 
 func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 	payload := bytes.Repeat([]byte("FlashGetGoPayload-0123456789ABCDEF"), 4096) // ~131 KB
@@ -217,5 +218,109 @@ func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tmpDir, imgItem.Name)); err != nil {
 		t.Fatalf("expected %s on disk: %v", imgItem.Name, err)
+	}
+}
+
+func TestBoostSpeedDownloadAndFallback(t *testing.T) {
+	// 2.5 MB payload so work-stealing (>= 1 MB split) and 512 KB buffered writes are exercised.
+	payload := bytes.Repeat([]byte("BoostSpeedPayload-0123456789ABCD"), 80*1024)
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	var rateLimitOnce int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ratelimit.bin" && r.Method == http.MethodGet && r.Header.Get("Range") != "bytes=0-0" {
+			if rateLimitOnce == 0 {
+				rateLimitOnce = 1
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"boost-v1"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rng := r.Header.Get("Range")
+		if strings.HasPrefix(rng, "bytes=") {
+			parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	if mgr.GetBoostSpeed() {
+		t.Fatalf("expected boostSpeed default false")
+	}
+	if err := mgr.SetBoostSpeed(true); err != nil || !mgr.GetBoostSpeed() {
+		t.Fatalf("SetBoostSpeed(true) failed: err=%v, got=%v", err, mgr.GetBoostSpeed())
+	}
+
+	if _, err := mgr.AddDownloads([]types.Request{
+		{URL: srv.URL + "/boost.bin", Dir: tmpDir},
+		{URL: srv.URL + "/ratelimit.bin", Dir: tmpDir},
+	}); err != nil {
+		t.Fatalf("add downloads failed: %v", err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var boostID, rlID string
+	for time.Now().Before(deadline) {
+		var bDone, rDone bool
+		for _, d := range mgr.ListDownloads() {
+			if d.Name == "boost.bin" {
+				boostID = d.ID
+				bDone = d.Status == types.StatusCompleted
+			}
+			if d.Name == "ratelimit.bin" {
+				rlID = d.ID
+				rDone = d.Status == types.StatusCompleted
+			}
+		}
+		if bDone && rDone {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	for _, id := range []string{boostID, rlID} {
+		chk, err := mgr.VerifyChecksum(id, "sha256", expectedHash)
+		if err != nil || chk.Match == nil || !*chk.Match {
+			t.Fatalf("checksum mismatch for %s: %+v err=%v", id, chk, err)
+		}
 	}
 }
