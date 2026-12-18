@@ -5,9 +5,9 @@
   const METHODS = [
     'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetSystemAccentColor', 'GetExtensionStatus',
     'InspectSource', 'AddDownloads', 'PauseDownload', 'ResumeDownload', 'PauseAll', 'ResumeAll',
-    'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'SelectFolder',
+    'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
-    'OpenLogFile', 'OpenExternalURL'
+    'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64'
   ];
   const wails = window.go && ((window.go.app && window.go.app.App) || (window.go.main && window.go.main.App));
   const mock = window.MockBackend;

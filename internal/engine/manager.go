@@ -509,6 +509,16 @@ func (m *Manager) SavePathFor(id string) (string, error) {
 	return t.SavePath, nil
 }
 
+func (m *Manager) DownloadInfoFor(id string) (status, savePath string, err error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t := m.findLocked(id)
+	if t == nil {
+		return "", "", errors.New("download not found")
+	}
+	return t.Status, t.SavePath, nil
+}
+
 func (m *Manager) canRunNowLocked(t *types.Download, now time.Time) bool {
 	switch t.ScheduleMode {
 	case "day":
@@ -662,15 +672,31 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 		var err error
 		if dlCopy.Type == types.TypeHTTP {
 			err = runHTTPDownload(ctx, &dlCopy, segCount, m.downLimiter, HTTPHooks{
-				OnMeta: func(size int64, etag, lastMod string, segs []types.Segment, pkts []types.Packet) {
+				OnMeta: func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet) {
 					m.mu.Lock()
 					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						if resolvedName != "" && resolvedName != cur.Name {
+							unique := system.UniqueName(resolvedName, func(cand string) bool {
+								for _, x := range m.tasks {
+									if x.ID != cur.ID && strings.EqualFold(x.Name, cand) {
+										return true
+									}
+								}
+								return false
+							})
+							dir := filepath.Dir(cur.SavePath)
+							cur.Name = unique
+							cur.Category = system.CategoryFor(unique)
+							cur.SavePath = filepath.Join(dir, unique)
+							cur.TempPath = cur.SavePath + ".fgpart"
+						}
 						cur.Size = size
 						cur.ETag = etag
 						cur.LastModified = lastMod
 						cur.Segments = segs
 						cur.Packets = pkts
 						cur.Downloaded = 0
+						_ = m.store.UpdateDownloadMeta(cur)
 						_ = m.store.ReplaceSegmentsAndPackets(cur)
 					}
 					m.mu.Unlock()

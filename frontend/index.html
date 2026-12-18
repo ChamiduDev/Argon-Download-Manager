@@ -56,6 +56,10 @@
     <div class="main-head">
       <h1 id="viewTitle">All downloads</h1>
       <span class="muted" id="viewCount"></span>
+      <label class="search-box" aria-label="Search downloads">
+        <span data-icon="search"></span>
+        <input id="searchInput" type="search" placeholder="Search downloads…" autocomplete="off">
+      </label>
     </div>
     <div id="list"></div>
     <div class="empty" id="empty" hidden>
@@ -219,9 +223,23 @@
         </section>
         <section data-pane="system" hidden>
           <label class="field">Browser extension port<input type="number" name="extPort" min="1024" max="65535"></label>
-          <div class="status-line"><span class="dot" id="extDot"></span><span id="extStatus">Checking…</span></div>
+          <div class="ext-card">
+            <div class="status-line"><span class="dot" id="extDot"></span><span id="extStatus">Checking…</span></div>
+            <div class="inline">
+              <button type="button" class="btn primary small" id="btnDownloadExt"><span data-icon="down"></span>Download Extension</button>
+              <button type="button" class="btn small" id="btnCopyExtUrl"><span data-icon="link"></span>Copy Extensions URL</button>
+              <button type="button" class="btn small" id="btnOpenExt"><span data-icon="folder"></span>Open Folder</button>
+            </div>
+            <small class="muted">Downloads <code>Argon-Download-Manager-Extension.zip</code> locally.</small>
+            <ol class="ext-steps muted">
+              <li>Click <b>Download Extension</b> and extract <code>Argon-Download-Manager-Extension.zip</code>.</li>
+              <li>Open <code>chrome://extensions</code> (or <code>edge://extensions</code>) and enable <b>Developer mode</b>.</li>
+              <li>Click <b>Load unpacked</b> and select the extracted folder.</li>
+            </ol>
+          </div>
           <label class="switch"><span>Monitor clipboard for links</span><input type="checkbox" name="clipboard"><i></i></label>
           <label class="switch"><span>Minimize to tray on close</span><input type="checkbox" name="tray"><i></i></label>
+          <label class="switch"><span>Launch at Windows startup</span><input type="checkbox" name="launchAtStartup"><i></i></label>
         </section>
         <section data-pane="about" hidden>
           <div class="about-head">

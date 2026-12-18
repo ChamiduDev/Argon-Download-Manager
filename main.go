@@ -14,8 +14,12 @@ import (
 //go:embed all:frontend
 var assets embed.FS
 
+//go:embed all:extension
+var extensionAssets embed.FS
+
 func main() {
 	application := app.New()
+	application.SetExtensionFS(extensionAssets)
 
 	err := wails.Run(&options.App{
 		Title:     "Argon Download Manager",

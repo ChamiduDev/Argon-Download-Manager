@@ -42,6 +42,10 @@ export function GetExtensionStatus() {
   return window['go']['app']['App']['GetExtensionStatus']();
 }
 
+export function GetExtensionZipBase64() {
+  return window['go']['app']['App']['GetExtensionZipBase64']();
+}
+
 export function GetOneTimeShutdown() {
   return window['go']['app']['App']['GetOneTimeShutdown']();
 }
@@ -56,6 +60,18 @@ export function GetSystemAccentColor() {
 
 export function InspectSource(arg1) {
   return window['go']['app']['App']['InspectSource'](arg1);
+}
+
+export function OpenDownloadFolder(arg1) {
+  return window['go']['app']['App']['OpenDownloadFolder'](arg1);
+}
+
+export function OpenDownloadedFile(arg1) {
+  return window['go']['app']['App']['OpenDownloadedFile'](arg1);
+}
+
+export function OpenExtensionFolder() {
+  return window['go']['app']['App']['OpenExtensionFolder']();
 }
 
 export function OpenExternalURL(arg1) {
@@ -108,6 +124,10 @@ export function SaveSettings(arg1) {
 
 export function SelectFolder(arg1) {
   return window['go']['app']['App']['SelectFolder'](arg1);
+}
+
+export function SetExtensionFS(arg1) {
+  return window['go']['app']['App']['SetExtensionFS'](arg1);
 }
 
 export function SetOneTimeShutdown(arg1) {

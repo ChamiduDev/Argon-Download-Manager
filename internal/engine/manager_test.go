@@ -41,6 +41,16 @@ func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 			http.Error(w, "SignatureDoesNotMatch", http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == "/image-noext" {
+			imgBytes := []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")
+			w.Header().Set("Content-Type", "image/webp")
+			w.Header().Set("Content-Length", strconv.Itoa(len(imgBytes)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(imgBytes)
+			}
+			return
+		}
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("ETag", `"v1"`)
 		if r.Method == http.MethodHead {
@@ -181,5 +191,31 @@ func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 	}
 	if preStatus != types.StatusCompleted || expStatus != types.StatusExpired {
 		t.Fatalf("unexpected presigned/expired statuses: presigned=%s expired=%s", preStatus, expStatus)
+	}
+
+	// Verify extensionless image URL resolves .webp from Content-Type.
+	if _, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/image-noext", Dir: tmpDir, Segments: 1}}); err != nil {
+		t.Fatalf("add image-noext failed: %v", err)
+	}
+	deadline3 := time.Now().Add(10 * time.Second)
+	var imgItem *types.Download
+	for time.Now().Before(deadline3) {
+		for _, d := range mgr.ListDownloads() {
+			if strings.HasPrefix(d.Name, "image-noext") && d.Status == types.StatusCompleted {
+				cp := d
+				imgItem = &cp
+				break
+			}
+		}
+		if imgItem != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if imgItem == nil || filepath.Ext(imgItem.Name) != ".webp" {
+		t.Fatalf("expected image-noext.webp completed, got %+v", imgItem)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, imgItem.Name)); err != nil {
+		t.Fatalf("expected %s on disk: %v", imgItem.Name, err)
 	}
 }

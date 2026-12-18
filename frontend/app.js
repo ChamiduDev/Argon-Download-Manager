@@ -26,6 +26,8 @@
     arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>', arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     power: '<path d="M12 3v9M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
     check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
     magnet: '<path d="M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4"/>',
     list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
@@ -70,7 +72,7 @@
     ['completed', 'Completed', 'check', t => t.status === 'completed' || t.status === 'seeding'],
     ['torrents', 'Torrents', 'magnet', t => t.type !== 'http']
   ];
-  let tasks = [], settings = {}, filter = 'all', sysAccent = null, onceShutdown = false;
+  let tasks = [], settings = {}, filter = 'all', query = '', sysAccent = null, onceShutdown = false;
   const cards = new Map();          // id -> { el, refs, ... }
   const history = new Map();        // id -> speed samples
   const totalHistory = Array(120).fill(0);
@@ -88,6 +90,10 @@
   $('#nav').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     filter = b.dataset.filter; render();
+  });
+  $('#searchInput').addEventListener('input', e => {
+    query = e.target.value.trim().toLowerCase();
+    render();
   });
 
   /* ---------- task cards ---------- */
@@ -121,6 +127,8 @@
     return card;
   }
 
+  const isMediaFile = t => /\.(mp4|webm|mkv|mov|avi|mp3|m4a|wav|flac|aac)$/i.test(t.name || t.savePath || '');
+
   function actionButtons(t) {
     const b = (act, ic, label, cls = '') => `<button class="icon-btn ${cls}" data-act="${act}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
     let h = b('up', 'arrowUp', 'Move up') + b('down', 'arrowDown', 'Move down');
@@ -129,6 +137,9 @@
     if (t.status === 'paused') h += b('resume', 'play', 'Resume');
     if (t.status === 'failed') h += b('retry', 'retry', 'Retry');
     if (t.status === 'expired') h += b('refresh', 'link', 'Refresh link');
+    if (t.status === 'completed' || t.status === 'seeding') {
+      h += isMediaFile(t) ? b('openfile', 'play', 'Play') : b('openfile', 'external', 'Open');
+    }
     return h + b('folder', 'folder', 'Open folder') + b('delete', 'trash', 'Delete', 'danger') + b('toggle', 'chevron', 'Details', 'chev');
   }
 
@@ -169,7 +180,7 @@
   }
 
   function buildDetails(card, t) {
-    const torrent = t.type !== 'http';
+    const torrent = t.type === 'torrent' || t.type === 'magnet';
     const done = t.status === 'completed' || t.status === 'seeding';
     const pkts = t.packets || [], segs = t.segments || [];
     card.detailsKey = `${done}:${segs.length}:${pkts.length}`;
@@ -220,7 +231,7 @@
     const pkts = t.packets || [], segs = t.segments || [];
     if (card.detailsKey !== `${done}:${segs.length}:${pkts.length}`) buildDetails(card, t);
     const d = card.refs.details, set = (k, v) => { const n = $(`[data-d=${k}]`, d); if (n) n.textContent = v; };
-    set('src', t.type === 'http' ? t.url : t.infoHash);
+    set('src', t.type === 'torrent' || t.type === 'magnet' ? t.infoHash : t.url);
     set('peers', `${t.seeds} / ${t.peers}`);
     set('up', `${bytes(t.uploaded)} (ratio ${(t.size ? t.uploaded / t.size : 0).toFixed(2)})`);
     const schedParts = [];
@@ -283,7 +294,7 @@
     tasks.forEach(t => {
       const card = cards.get(t.id) || createCard(t);
       patchCard(card, t);
-      const visible = test(t);
+      const visible = test(t) && (!query || t.name.toLowerCase().includes(query));
       card.el.hidden = !visible;
       if (visible) { shown++; visibleCards.push(card); }
       // Move a node only if it is out of place (moving restarts animations).
@@ -390,7 +401,8 @@
     if (act === 'pause') run(Backend.PauseDownload(id));
     if (act === 'resume') run(Backend.ResumeDownload(id));
     if (act === 'retry') run(Backend.RetryDownload(id));
-    if (act === 'folder') run(Backend.OpenFolder(id));
+    if (act === 'openfile') run(Backend.OpenDownloadedFile(id));
+    if (act === 'folder') run(Backend.OpenDownloadFolder(id));
     if (act === 'delete') {
       $('#delName').textContent = t.name; $('#delFiles').checked = false;
       if (await ask('#dlgDelete') === 'ok') run(Backend.RemoveDownload(id, $('#delFiles').checked));
@@ -549,6 +561,39 @@
     const dir = await Backend.SelectFolder(form.saveDir.value); if (dir) form.saveDir.value = dir;
   };
   $('#btnOpenLog').onclick = () => run(Backend.OpenLogFile());
+  $('#btnDownloadExt').onclick = async () => {
+    const btn = $('#btnDownloadExt');
+    btn.disabled = true;
+    try {
+      const b64 = await Backend.GetExtensionZipBase64();
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const blob = new Blob([arr], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Argon-Download-Manager-Extension.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('Extension ZIP ready', 'Extract Argon-Download-Manager-Extension.zip and load it in your browser.');
+    } catch (err) {
+      toast('Extension export failed', String(err));
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $('#btnOpenExt').onclick = () => run(Backend.OpenExtensionFolder());
+  $('#btnCopyExtUrl').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText('chrome://extensions');
+      toast('Copied', 'Paste chrome://extensions (or edge://extensions) in your browser.');
+    } catch (err) {
+      toast('Extensions URL', 'Open chrome://extensions or edge://extensions in your browser.');
+    }
+  };
   $$('[data-exturl]', form).forEach(a => a.onclick = e => {
     e.preventDefault();
     run(Backend.OpenExternalURL(a.dataset.exturl));

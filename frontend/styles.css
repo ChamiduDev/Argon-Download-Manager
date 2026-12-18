@@ -78,7 +78,11 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .sim .btn{width:100%;margin-top:6px}
 
 main{flex:1;min-width:0;overflow:auto;padding:16px 20px 32px}
-.main-head{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.main-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.search-box{margin-left:auto;position:relative;display:flex;align-items:center;width:min(260px,100%);color:var(--muted)}
+.search-box svg.i{position:absolute;left:10px;width:14px;height:14px;pointer-events:none}
+.search-box input{width:100%;height:32px;padding:0 10px 0 30px;background:var(--surface);border:1px solid var(--border);border-radius:8px;outline:none;transition:border-color .15s,box-shadow .15s}
+.search-box input:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 h1{font-size:18px;letter-spacing:-.02em}
 h2{font-size:15px;letter-spacing:-.01em}
 #list{display:flex;flex-direction:column;gap:8px}
@@ -228,6 +232,9 @@ input[type=color]{width:42px;height:32px;padding:2px;border:1px solid var(--bord
 .about-head h3{font-size:15px;margin-bottom:2px}
 .about-links a{color:var(--accent);text-decoration:none}
 .about-links a:hover{text-decoration:underline}
+.ext-card{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2)}
+.ext-steps{padding-left:18px;font-size:12px;display:flex;flex-direction:column;gap:4px}
+.ext-steps code{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:11px;color:var(--text)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .dot.ok{background:var(--green);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 25%,transparent)}
 

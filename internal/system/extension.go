@@ -36,11 +36,34 @@ func (e *ExtensionServer) Start(port int) {
 		port = 6800
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+	withCORS := func(w http.ResponseWriter, r *http.Request) bool {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
+		return false
+	}
+	statusHandler := func(w http.ResponseWriter, r *http.Request) {
+		if withCORS(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "port": port})
-	})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":        true,
+			"connected": true,
+			"port":      port,
+			"app":       "Argon Download Manager",
+		})
+	}
+	mux.HandleFunc("/health", statusHandler)
+	mux.HandleFunc("/api/status", statusHandler)
 	mux.HandleFunc("/api/downloads", func(w http.ResponseWriter, r *http.Request) {
+		if withCORS(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return

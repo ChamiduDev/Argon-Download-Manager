@@ -159,9 +159,10 @@ type Settings struct {
 	SeedRatio     float64 `json:"seedRatio"`
 	DHT           bool    `json:"dht"`
 	PEX           bool    `json:"pex"`
-	ExtPort       int     `json:"extPort"`
-	Clipboard     bool    `json:"clipboard"`
-	Tray          bool    `json:"tray"`
+	ExtPort         int     `json:"extPort"`
+	Clipboard       bool    `json:"clipboard"`
+	Tray            bool    `json:"tray"`
+	LaunchAtStartup bool    `json:"launchAtStartup"`
 }
 
 func DefaultSettings() Settings {

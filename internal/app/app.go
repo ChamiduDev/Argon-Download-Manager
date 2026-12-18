@@ -1,9 +1,15 @@
 package app
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"embed"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -28,12 +34,19 @@ type App struct {
 	shutdown *system.ShutdownCoordinator
 	logPath  string
 	logFile  *os.File
+	extFS    embed.FS
+	hasExtFS bool
 }
 
 func New() *App {
 	return &App{
 		shutdown: &system.ShutdownCoordinator{},
 	}
+}
+
+func (a *App) SetExtensionFS(fsys embed.FS) {
+	a.extFS = fsys
+	a.hasExtFS = true
 }
 
 func (a *App) Startup(ctx context.Context) {
@@ -67,6 +80,10 @@ func (a *App) Startup(ctx context.Context) {
 	cfg, err := store.LoadSettings()
 	if err != nil {
 		cfg = types.DefaultSettings()
+	}
+	if regStartup, err := system.IsLaunchAtStartup(); err == nil && cfg.LaunchAtStartup != regStartup {
+		cfg.LaunchAtStartup = regStartup
+		_ = store.SaveSettings(cfg)
 	}
 
 	mgr, err := engine.NewManager(a.ctx, store, cfg, a)
@@ -220,6 +237,9 @@ func (a *App) SaveSettings(next types.Settings) (types.Settings, error) {
 		return a.mgr.Settings(), err
 	}
 	saved := a.mgr.Settings()
+	if err := system.SetLaunchAtStartup(saved.LaunchAtStartup); err != nil {
+		return saved, err
+	}
 	if a.extSrv != nil {
 		a.extSrv.Start(saved.ExtPort)
 	}
@@ -274,11 +294,39 @@ func (a *App) PrioritizeDownload(id, direction string) error {
 }
 
 func (a *App) OpenFolder(id string) error {
-	path, err := a.mgr.SavePathFor(id)
+	return a.OpenDownloadFolder(id)
+}
+
+func (a *App) OpenDownloadFolder(id string) error {
+	_, savePath, err := a.mgr.DownloadInfoFor(id)
 	if err != nil {
 		return err
 	}
-	return system.OpenFolder(path)
+	if _, statErr := os.Stat(savePath); statErr != nil {
+		dir := filepath.Dir(savePath)
+		if _, dirErr := os.Stat(dir); dirErr != nil {
+			return fmt.Errorf("folder not found on disk: %s", dir)
+		}
+	}
+	return system.OpenFolder(savePath)
+}
+
+func (a *App) OpenDownloadedFile(id string) error {
+	status, savePath, err := a.mgr.DownloadInfoFor(id)
+	if err != nil {
+		return err
+	}
+	if status != types.StatusCompleted && status != types.StatusSeeding {
+		return errors.New("download is not completed yet")
+	}
+	info, statErr := os.Stat(savePath)
+	if statErr != nil {
+		return fmt.Errorf("file not found on disk: %s", savePath)
+	}
+	if info.IsDir() {
+		return system.OpenFolder(savePath)
+	}
+	return system.OpenFile(savePath)
 }
 
 func (a *App) OpenLogFile() error {
@@ -286,6 +334,95 @@ func (a *App) OpenLogFile() error {
 		return errors.New("log file path not initialized")
 	}
 	return system.OpenFile(a.logPath)
+}
+
+func (a *App) OpenExtensionFolder() error {
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "extension"))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(cwd, "extension"))
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil && !info.IsDir() {
+			return system.OpenFolder(filepath.Join(dir, "manifest.json"))
+		}
+	}
+
+	if a.hasExtFS {
+		cfgDir, err := os.UserConfigDir()
+		if err != nil || cfgDir == "" {
+			cfgDir = "."
+		}
+		destDir := filepath.Join(cfgDir, "ArgonDownloadManager", "extension")
+		if err := os.MkdirAll(destDir, 0o755); err == nil {
+			_ = fs.WalkDir(a.extFS, "extension", func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				rel := strings.TrimPrefix(p, "extension/")
+				target := filepath.Join(destDir, filepath.FromSlash(rel))
+				_ = os.MkdirAll(filepath.Dir(target), 0o755)
+				if data, rErr := a.extFS.ReadFile(p); rErr == nil {
+					_ = os.WriteFile(target, data, 0o644)
+				}
+				return nil
+			})
+			return system.OpenFolder(filepath.Join(destDir, "manifest.json"))
+		}
+	}
+	return errors.New("extension folder not found")
+}
+
+func (a *App) GetExtensionZipBase64() (string, error) {
+	files := []string{"manifest.json", "background.js", "popup.html", "popup.js", "icon.png"}
+
+	var diskDir string
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "extension"))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(cwd, "extension"))
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil && !info.IsDir() {
+			diskDir = dir
+			break
+		}
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range files {
+		var data []byte
+		var err error
+		if diskDir != "" {
+			data, err = os.ReadFile(filepath.Join(diskDir, name))
+		} else if a.hasExtFS {
+			data, err = a.extFS.ReadFile("extension/" + name)
+		} else {
+			err = errors.New("extension assets not available")
+		}
+		if err != nil {
+			_ = zw.Close()
+			return "", err
+		}
+		w, err := zw.Create(name)
+		if err != nil {
+			_ = zw.Close()
+			return "", err
+		}
+		if _, err := w.Write(data); err != nil {
+			_ = zw.Close()
+			return "", err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 func (a *App) OpenExternalURL(rawURL string) error {

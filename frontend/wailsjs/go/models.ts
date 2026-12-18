@@ -1,3 +1,20 @@
+export namespace embed {
+	
+	export class FS {
+	
+	
+	    static createFrom(source: any = {}) {
+	        return new FS(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	
+	    }
+	}
+
+}
+
 export namespace types {
 	
 	export class Request {
@@ -306,6 +323,7 @@ export namespace types {
 	    extPort: number;
 	    clipboard: boolean;
 	    tray: boolean;
+	    launchAtStartup: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -341,6 +359,7 @@ export namespace types {
 	        this.extPort = source["extPort"];
 	        this.clipboard = source["clipboard"];
 	        this.tray = source["tray"];
+	        this.launchAtStartup = source["launchAtStartup"];
 	    }
 	}
 

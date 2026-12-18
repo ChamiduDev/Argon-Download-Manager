@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,14 +27,16 @@ func (e *LinkExpiredError) Error() string {
 }
 
 type HTTPProbe struct {
-	Size         int64
-	AcceptRanges bool
-	ETag         string
-	LastModified string
+	Size            int64
+	AcceptRanges    bool
+	ETag            string
+	LastModified    string
+	ContentType     string
+	DispositionName string
 }
 
 type HTTPHooks struct {
-	OnMeta     func(size int64, etag, lastMod string, segs []types.Segment, pkts []types.Packet)
+	OnMeta     func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet)
 	OnProgress func(segIdx int, delta int64)
 }
 
@@ -58,6 +61,72 @@ func applyHeaders(req *http.Request, rawHeaders, cookies string) {
 	}
 }
 
+func parseDispositionFilename(h string) string {
+	if h == "" {
+		return ""
+	}
+	_, params, err := mime.ParseMediaType(h)
+	if err != nil {
+		return ""
+	}
+	if fn := params["filename"]; fn != "" {
+		return system.SanitizeFilename(fn)
+	}
+	return ""
+}
+
+var commonMimeExts = map[string]string{
+	"image/jpeg":               ".jpg",
+	"image/jpg":                ".jpg",
+	"image/png":                ".png",
+	"image/webp":               ".webp",
+	"image/gif":                ".gif",
+	"image/svg+xml":            ".svg",
+	"image/bmp":                ".bmp",
+	"image/avif":               ".avif",
+	"image/x-icon":             ".ico",
+	"image/vnd.microsoft.icon": ".ico",
+	"video/mp4":                ".mp4",
+	"video/webm":               ".webm",
+	"audio/mpeg":               ".mp3",
+	"application/pdf":          ".pdf",
+	"application/zip":          ".zip",
+}
+
+func extFromContentType(ct string) string {
+	if ct == "" {
+		return ""
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.Split(ct, ";")[0])
+	}
+	mediaType = strings.ToLower(mediaType)
+	if ext, ok := commonMimeExts[mediaType]; ok {
+		return ext
+	}
+	if exts, err := mime.ExtensionsByType(mediaType); err == nil && len(exts) > 0 {
+		return exts[0]
+	}
+	return ""
+}
+
+func resolveNameFromProbe(currentName string, probe HTTPProbe) string {
+	if filepath.Ext(currentName) != "" {
+		return currentName
+	}
+	if probe.DispositionName != "" && filepath.Ext(probe.DispositionName) != "" {
+		return probe.DispositionName
+	}
+	if ext := extFromContentType(probe.ContentType); ext != "" {
+		if currentName == "" || currentName == "download" || currentName == "index.html" {
+			return "download" + ext
+		}
+		return currentName + ext
+	}
+	return currentName
+}
+
 func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPProbe, error) {
 	// Presigned S3/R2/GCS URLs are typically signed for GET only and return 403 on HEAD.
 	if !strings.Contains(rawURL, "X-Amz-Signature=") && !strings.Contains(rawURL, "X-Goog-Signature=") {
@@ -75,10 +144,12 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 				acceptRanges := strings.EqualFold(resp.Header.Get("Accept-Ranges"), "bytes")
 				if size > 0 {
 					return HTTPProbe{
-						Size:         size,
-						AcceptRanges: acceptRanges,
-						ETag:         resp.Header.Get("ETag"),
-						LastModified: resp.Header.Get("Last-Modified"),
+						Size:            size,
+						AcceptRanges:    acceptRanges,
+						ETag:            resp.Header.Get("ETag"),
+						LastModified:    resp.Header.Get("Last-Modified"),
+						ContentType:     resp.Header.Get("Content-Type"),
+						DispositionName: parseDispositionFilename(resp.Header.Get("Content-Disposition")),
 					}, nil
 				}
 			}
@@ -116,10 +187,12 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 		}
 	}
 	return HTTPProbe{
-		Size:         size,
-		AcceptRanges: acceptRanges,
-		ETag:         resp2.Header.Get("ETag"),
-		LastModified: resp2.Header.Get("Last-Modified"),
+		Size:            size,
+		AcceptRanges:    acceptRanges,
+		ETag:            resp2.Header.Get("ETag"),
+		LastModified:    resp2.Header.Get("Last-Modified"),
+		ContentType:     resp2.Header.Get("Content-Type"),
+		DispositionName: parseDispositionFilename(resp2.Header.Get("Content-Disposition")),
 	}, nil
 }
 
@@ -127,6 +200,14 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 	probe, err := probeHTTP(ctx, d.URL, d.HeadersRaw, d.Cookies)
 	if err != nil {
 		return err
+	}
+
+	resolvedName := resolveNameFromProbe(d.Name, probe)
+	if resolvedName != "" && resolvedName != d.Name {
+		dir := filepath.Dir(d.SavePath)
+		d.Name = resolvedName
+		d.SavePath = filepath.Join(dir, resolvedName)
+		d.TempPath = d.SavePath + ".fgpart"
 	}
 
 	if err := os.MkdirAll(filepath.Dir(d.SavePath), 0o755); err != nil {
@@ -149,8 +230,10 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 		}
 		segs, pkts = BuildSegmentsAndPackets(n, probe.Size)
 		if hooks.OnMeta != nil {
-			hooks.OnMeta(probe.Size, probe.ETag, probe.LastModified, segs, pkts)
+			hooks.OnMeta(probe.Size, probe.ETag, probe.LastModified, resolvedName, segs, pkts)
 		}
+	} else if resolvedName != "" && hooks.OnMeta != nil {
+		hooks.OnMeta(d.Size, d.ETag, d.LastModified, resolvedName, segs, pkts)
 	}
 
 	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_RDWR, 0o644)
