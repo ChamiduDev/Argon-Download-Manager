@@ -561,6 +561,49 @@
     const dir = await Backend.SelectFolder(form.saveDir.value); if (dir) form.saveDir.value = dir;
   };
   $('#btnOpenLog').onclick = () => run(Backend.OpenLogFile());
+  let pendingUpdate = null;
+  function showUpdateModal(info) {
+    pendingUpdate = info;
+    $('#updateVerBadge').textContent = info.latestVersion;
+    $('#updateSummary').textContent = `A new version (${info.latestVersion}) is available. You are on ${info.currentVersion}.`;
+    $('#updateNotes').textContent = info.releaseNotes || 'No release notes provided.';
+    $('#updateProgWrap').hidden = true;
+    $('#updateProgBar').style.width = '0%';
+    $('#btnUpdateNow').disabled = false;
+    $('#btnUpdateLater').disabled = false;
+    if (!$('#dlgUpdate').open) $('#dlgUpdate').showModal();
+  }
+  $('#btnCheckUpdates').onclick = async () => {
+    const btn = $('#btnCheckUpdates'), msg = $('#updateCheckMsg');
+    btn.disabled = true; msg.hidden = false; msg.textContent = 'Checking for updates…';
+    try {
+      const info = await Backend.CheckForUpdates();
+      if (info && info.available) {
+        msg.textContent = `Update available: ${info.latestVersion}`;
+        showUpdateModal(info);
+      } else {
+        msg.textContent = `You are up to date (${(info && info.currentVersion) || 'v1.0.5'}).`;
+      }
+    } catch (err) {
+      msg.textContent = 'Update check failed: ' + err;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $('#btnUpdateNow').onclick = async () => {
+    if (!pendingUpdate || !pendingUpdate.assetURL) return;
+    $('#btnUpdateNow').disabled = true;
+    $('#btnUpdateLater').disabled = true;
+    $('#updateProgWrap').hidden = false;
+    $('#updateProgText').textContent = 'Starting download…';
+    try {
+      await Backend.DownloadAndInstallUpdate(pendingUpdate.assetURL);
+    } catch (err) {
+      toast('Update failed', String(err));
+      $('#btnUpdateNow').disabled = false;
+      $('#btnUpdateLater').disabled = false;
+    }
+  };
   $('#btnDownloadExt').onclick = async () => {
     const btn = $('#btnDownloadExt');
     btn.disabled = true;
@@ -829,6 +872,21 @@
   Backend.on('downloads:update', onUpdate);
   Backend.on('download:completed', t => toast('Download complete', t.name));
   Backend.on('app:notice', n => toast(n.title, n.message));
+  Backend.on('update:available', info => {
+    if (!info || !info.available) return;
+    toast(`Update available: ${info.latestVersion}`, info.assetName || 'Click to view release notes and install.', [['Later'], ['Update Now', () => showUpdateModal(info), 'primary']], 12000);
+  });
+  Backend.on('update:progress', ({ downloaded, total }) => {
+    const p = total > 0 ? Math.min(100, downloaded / total * 100) : 0;
+    $('#updateProgBar').style.width = p + '%';
+    $('#updateProgText').textContent = total > 0 ? `${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)` : bytes(downloaded);
+  });
+  Backend.on('app:close-request', async () => {
+    if ($('#dlgClose').open) return;
+    const choice = await ask('#dlgClose');
+    if (choice === 'tray') run(Backend.MinimizeToTray());
+    else if (choice === 'exit') run(Backend.QuitApp());
+  });
   Backend.on('shutdown:warning', showShutdown);
   Backend.on('shutdown:once', syncOnceShutdown);
   Backend.on('shutdown:executed', () => { endShutdown(); toast('Shutdown (simulated)', 'The PC would power off now.'); });

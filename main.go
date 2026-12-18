@@ -17,9 +17,13 @@ var assets embed.FS
 //go:embed all:extension
 var extensionAssets embed.FS
 
+//go:embed build/windows/icon.ico
+var trayIcon []byte
+
 func main() {
 	application := app.New()
 	application.SetExtensionFS(extensionAssets)
+	application.SetTrayIcon(trayIcon)
 
 	err := wails.Run(&options.App{
 		Title:     "Argon Download Manager",
@@ -30,8 +34,9 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  application.Startup,
-		OnShutdown: application.Shutdown,
+		OnStartup:     application.Startup,
+		OnBeforeClose: application.BeforeClose,
+		OnShutdown:    application.Shutdown,
 		Bind: []interface{}{
 			application,
 		},

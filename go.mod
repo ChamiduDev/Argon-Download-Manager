@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/anacrolix/torrent v1.66.2
+	github.com/energye/systray v1.0.3
 	github.com/wailsapp/wails/v2 v2.11.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/time v0.16.0

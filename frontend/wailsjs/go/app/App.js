@@ -10,6 +10,14 @@ export function CancelShutdown() {
   return window['go']['app']['App']['CancelShutdown']();
 }
 
+export function CheckForUpdates() {
+  return window['go']['app']['App']['CheckForUpdates']();
+}
+
+export function DownloadAndInstallUpdate(arg1) {
+  return window['go']['app']['App']['DownloadAndInstallUpdate'](arg1);
+}
+
 export function EmitAllFinished() {
   return window['go']['app']['App']['EmitAllFinished']();
 }
@@ -28,6 +36,10 @@ export function EmitNotice(arg1, arg2) {
 
 export function EmitOneTimeShutdown(arg1) {
   return window['go']['app']['App']['EmitOneTimeShutdown'](arg1);
+}
+
+export function GetAppVersion() {
+  return window['go']['app']['App']['GetAppVersion']();
 }
 
 export function GetDefaultSettings() {
@@ -60,6 +72,10 @@ export function GetSystemAccentColor() {
 
 export function InspectSource(arg1) {
   return window['go']['app']['App']['InspectSource'](arg1);
+}
+
+export function MinimizeToTray() {
+  return window['go']['app']['App']['MinimizeToTray']();
 }
 
 export function OpenDownloadFolder(arg1) {
@@ -98,12 +114,20 @@ export function PrioritizeDownload(arg1, arg2) {
   return window['go']['app']['App']['PrioritizeDownload'](arg1, arg2);
 }
 
+export function QuitApp() {
+  return window['go']['app']['App']['QuitApp']();
+}
+
 export function RefreshLink(arg1, arg2) {
   return window['go']['app']['App']['RefreshLink'](arg1, arg2);
 }
 
 export function RemoveDownload(arg1, arg2) {
   return window['go']['app']['App']['RemoveDownload'](arg1, arg2);
+}
+
+export function RestoreWindow() {
+  return window['go']['app']['App']['RestoreWindow']();
 }
 
 export function ResumeAll() {
@@ -132,6 +156,10 @@ export function SetExtensionFS(arg1) {
 
 export function SetOneTimeShutdown(arg1) {
   return window['go']['app']['App']['SetOneTimeShutdown'](arg1);
+}
+
+export function SetTrayIcon(arg1) {
+  return window['go']['app']['App']['SetTrayIcon'](arg1);
 }
 
 export function VerifyChecksum(arg1, arg2, arg3) {

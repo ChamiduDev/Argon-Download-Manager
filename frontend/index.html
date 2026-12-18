@@ -246,7 +246,7 @@
             <img src="icon.png" alt="Argon Download Manager" class="about-icon">
             <div>
               <h3>Argon Download Manager</h3>
-              <span class="muted">Version 1.0.0</span>
+              <span class="muted">Version <span id="aboutVersion">v1.0.5</span></span>
             </div>
           </div>
           <p class="muted">Multi-segment HTTP, Magnet, and BitTorrent download manager built with Go &amp; Wails v2.</p>
@@ -257,8 +257,10 @@
             <dd><a href="https://github.com/ChamiduDev/Argon-Download-Manager" data-exturl="https://github.com/ChamiduDev/Argon-Download-Manager">https://github.com/ChamiduDev/Argon-Download-Manager</a></dd>
           </dl>
           <div class="inline">
+            <button type="button" class="btn" id="btnCheckUpdates"><span data-icon="retry"></span>Check for Updates</button>
             <button type="button" class="btn" id="btnOpenLog"><span data-icon="file"></span>Open Log File</button>
           </div>
+          <div class="muted" id="updateCheckMsg" hidden></div>
         </section>
       </div>
     </div>
@@ -314,6 +316,41 @@
       <button class="btn primary" value="rename">Rename</button>
     </div>
   </form>
+</dialog>
+
+<!-- Close confirmation -->
+<dialog id="dlgClose" class="modal narrow">
+  <form method="dialog">
+    <div class="modal-body">
+      <h2>Close Argon Download Manager?</h2>
+      <p class="muted">You can minimize Argon to the system tray to keep downloads running in the background, or exit completely.</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn danger" value="exit">Exit Argon</button>
+      <button class="btn primary" value="tray">Minimize to Tray</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Update available -->
+<dialog id="dlgUpdate" class="modal">
+  <div class="modal-head">
+    <h2>Update Available <span class="type-badge" id="updateVerBadge"></span></h2>
+    <button type="button" class="icon-btn" data-close data-icon="x" aria-label="Close"></button>
+  </div>
+  <div class="modal-body">
+    <p class="muted" id="updateSummary"></p>
+    <pre class="release-notes" id="updateNotes"></pre>
+    <div id="updateProgWrap" hidden>
+      <div class="bar"><i id="updateProgBar"></i></div>
+      <small class="num muted" id="updateProgText">0%</small>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="btn" data-close id="btnUpdateLater">Later</button>
+    <button type="button" class="btn primary" id="btnUpdateNow">Update Now</button>
+  </div>
 </dialog>
 
 <!-- Shutdown -->

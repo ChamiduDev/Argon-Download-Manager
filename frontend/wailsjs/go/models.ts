@@ -15,6 +15,37 @@ export namespace embed {
 
 }
 
+export namespace system {
+	
+	export class UpdateInfo {
+	    available: boolean;
+	    currentVersion: string;
+	    latestVersion: string;
+	    releaseNotes: string;
+	    assetName: string;
+	    assetURL: string;
+	    isInstaller: boolean;
+	    releaseURL: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.currentVersion = source["currentVersion"];
+	        this.latestVersion = source["latestVersion"];
+	        this.releaseNotes = source["releaseNotes"];
+	        this.assetName = source["assetName"];
+	        this.assetURL = source["assetURL"];
+	        this.isInstaller = source["isInstaller"];
+	        this.releaseURL = source["releaseURL"];
+	    }
+	}
+
+}
+
 export namespace types {
 	
 	export class Request {

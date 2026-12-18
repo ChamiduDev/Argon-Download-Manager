@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -34,8 +35,12 @@ type App struct {
 	shutdown *system.ShutdownCoordinator
 	logPath  string
 	logFile  *os.File
-	extFS    embed.FS
-	hasExtFS bool
+	extFS        embed.FS
+	hasExtFS     bool
+	trayIcon     []byte
+	stopTray     func()
+	quitting     atomic.Bool
+	hiddenToTray atomic.Bool
 }
 
 func New() *App {
@@ -47,6 +52,10 @@ func New() *App {
 func (a *App) SetExtensionFS(fsys embed.FS) {
 	a.extFS = fsys
 	a.hasExtFS = true
+}
+
+func (a *App) SetTrayIcon(icon []byte) {
+	a.trayIcon = icon
 }
 
 func (a *App) Startup(ctx context.Context) {
@@ -98,9 +107,19 @@ func (a *App) Startup(ctx context.Context) {
 	a.mgr.StartLoops()
 
 	a.extSrv = system.NewExtensionServer(func(reqs []types.Request) (types.AddResult, error) {
-		return a.mgr.AddDownloads(reqs)
+		res, err := a.mgr.AddDownloads(reqs)
+		if err == nil && res.Added > 0 && a.hiddenToTray.Load() {
+			a.RestoreWindow()
+		}
+		return res, err
 	})
 	a.extSrv.Start(cfg.ExtPort)
+
+	a.stopTray = system.StartTray(
+		a.trayIcon,
+		func() { a.RestoreWindow() },
+		func() { _ = a.QuitApp() },
+	)
 
 	go scheduler.Run(a.ctx, scheduler.Callbacks{
 		GetSettings: func() types.Settings { return a.mgr.Settings() },
@@ -110,9 +129,69 @@ func (a *App) Startup(ctx context.Context) {
 	})
 
 	go a.clipboardLoop()
+	go a.startupUpdateCheck()
+}
+
+func (a *App) startupUpdateCheck() {
+	select {
+	case <-a.ctx.Done():
+		return
+	case <-time.After(3 * time.Second):
+	}
+	info, err := system.CheckForUpdates(a.ctx, "")
+	if err != nil || !info.Available {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "update:available", info)
+}
+
+func (a *App) BeforeClose(ctx context.Context) (prevent bool) {
+	if a.quitting.Load() {
+		return false
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:close-request", nil)
+	}
+	return true
+}
+
+func (a *App) RestoreWindow() {
+	if a.ctx == nil {
+		return
+	}
+	a.hiddenToTray.Store(false)
+	runtime.WindowShow(a.ctx)
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowSetAlwaysOnTop(a.ctx, true)
+	runtime.WindowSetAlwaysOnTop(a.ctx, false)
+}
+
+func (a *App) MinimizeToTray() error {
+	if a.ctx == nil {
+		return nil
+	}
+	a.hiddenToTray.Store(true)
+	runtime.WindowHide(a.ctx)
+	return nil
+}
+
+func (a *App) QuitApp() error {
+	a.quitting.Store(true)
+	if a.stopTray != nil {
+		a.stopTray()
+		a.stopTray = nil
+	}
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+	return nil
 }
 
 func (a *App) Shutdown(ctx context.Context) {
+	if a.stopTray != nil {
+		a.stopTray()
+		a.stopTray = nil
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -174,6 +253,9 @@ func (a *App) EmitDownloadsUpdate(list []types.Download) {
 
 func (a *App) EmitDownloadCompleted(d types.Download) {
 	if a.ctx != nil {
+		if a.hiddenToTray.Load() {
+			a.RestoreWindow()
+		}
 		runtime.EventsEmit(a.ctx, "download:completed", d)
 	}
 }
@@ -221,6 +303,32 @@ func (a *App) GetSettings() types.Settings {
 	return a.mgr.Settings()
 }
 
+func (a *App) GetAppVersion() string {
+	return system.CurrentVersion
+}
+
+func (a *App) CheckForUpdates() (system.UpdateInfo, error) {
+	return system.CheckForUpdates(a.ctx, "")
+}
+
+func (a *App) DownloadAndInstallUpdate(assetURL string) error {
+	return system.DownloadAndInstallUpdate(
+		a.ctx,
+		assetURL,
+		func(downloaded, total int64) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "update:progress", map[string]int64{
+					"downloaded": downloaded,
+					"total":      total,
+				})
+			}
+		},
+		func() {
+			_ = a.QuitApp()
+		},
+	)
+}
+
 func (a *App) GetDefaultSettings() types.Settings {
 	return types.DefaultSettings()
 }
@@ -258,7 +366,11 @@ func (a *App) InspectSource(req types.InspectRequest) (types.InspectResult, erro
 }
 
 func (a *App) AddDownloads(reqs []types.Request) (types.AddResult, error) {
-	return a.mgr.AddDownloads(reqs)
+	res, err := a.mgr.AddDownloads(reqs)
+	if err == nil && res.Added > 0 && a.hiddenToTray.Load() {
+		a.RestoreWindow()
+	}
+	return res, err
 }
 
 func (a *App) PauseDownload(id string) error {
