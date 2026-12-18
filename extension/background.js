@@ -106,7 +106,10 @@ async function sendToArgon({ url, name = '', referer = '' }) {
 
   const cfg = await getConfig();
   const cookies = await getCookiesFor(norm);
-  const headers = referer && /^https?:\/\//i.test(referer) ? `Referer: ${referer}` : '';
+  const headerLines = [];
+  if (referer && /^https?:\/\//i.test(referer)) headerLines.push(`Referer: ${referer}`);
+  if (typeof navigator !== 'undefined' && navigator.userAgent) headerLines.push(`User-Agent: ${navigator.userAgent}`);
+  const headers = headerLines.join('\n');
 
   try {
     const res = await fetch(`http://127.0.0.1:${cfg.port}/api/downloads`, {

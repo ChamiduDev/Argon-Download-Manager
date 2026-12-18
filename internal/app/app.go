@@ -107,6 +107,20 @@ func (a *App) Startup(ctx context.Context) {
 	a.mgr.StartLoops()
 
 	a.extSrv = system.NewExtensionServer(func(reqs []types.Request) (types.AddResult, error) {
+		if !a.mgr.Settings().SyncCookies {
+			for i := range reqs {
+				reqs[i].Cookies = ""
+				if reqs[i].Headers != "" {
+					var filtered []string
+					for _, line := range strings.Split(reqs[i].Headers, "\n") {
+						if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "cookie:") {
+							filtered = append(filtered, line)
+						}
+					}
+					reqs[i].Headers = strings.Join(filtered, "\n")
+				}
+			}
+		}
 		res, err := a.mgr.AddDownloads(reqs)
 		if err == nil && res.Added > 0 && a.hiddenToTray.Load() {
 			a.RestoreWindow()
@@ -130,6 +144,28 @@ func (a *App) Startup(ctx context.Context) {
 
 	go a.clipboardLoop()
 	go a.startupUpdateCheck()
+	go a.throttleLoop()
+}
+
+func (a *App) throttleLoop() {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-ticker.C:
+			if a.mgr == nil {
+				continue
+			}
+			if !a.mgr.Settings().AutoThrottle {
+				a.mgr.ApplyAutoThrottle(false, "")
+				continue
+			}
+			busy, reason := system.DetectBusyEnvironment()
+			a.mgr.ApplyAutoThrottle(busy, reason)
+		}
+	}
 }
 
 func (a *App) startupUpdateCheck() {
@@ -293,6 +329,22 @@ func (a *App) EmitSettingsUpdated(cfg types.Settings) {
 	}
 }
 
+func (a *App) EmitThrottleState(st types.ThrottleState) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "throttle:state", st)
+	}
+}
+
+func (a *App) EmitBandwidthCapWarning(pct int, monthDown int64, capGB float64) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "bandwidth:cap-warning", map[string]any{
+			"pct":       pct,
+			"monthDown": monthDown,
+			"capGB":     capGB,
+		})
+	}
+}
+
 /* ---------- Wails-bound API methods ---------- */
 
 func (a *App) GetDownloads() []types.Download {
@@ -321,6 +373,27 @@ func (a *App) SetBoostSpeed(enabled bool) error {
 		return nil
 	}
 	return a.mgr.SetBoostSpeed(enabled)
+}
+
+func (a *App) GetBandwidthStats(rangeStr string) (types.BandwidthStats, error) {
+	if a.mgr == nil {
+		return types.BandwidthStats{}, nil
+	}
+	return a.mgr.GetBandwidthStats(rangeStr)
+}
+
+func (a *App) GetThrottleState() types.ThrottleState {
+	if a.mgr == nil {
+		return types.ThrottleState{}
+	}
+	return a.mgr.GetThrottleState()
+}
+
+func (a *App) OverrideAutoThrottle() error {
+	if a.mgr != nil {
+		a.mgr.OverrideAutoThrottle()
+	}
+	return nil
 }
 
 func (a *App) GetAppVersion() string {

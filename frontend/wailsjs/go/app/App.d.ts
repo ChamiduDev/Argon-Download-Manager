@@ -14,6 +14,8 @@ export function DownloadAndInstallUpdate(arg1:string):Promise<void>;
 
 export function EmitAllFinished():Promise<void>;
 
+export function EmitBandwidthCapWarning(arg1:number,arg2:number,arg3:number):Promise<void>;
+
 export function EmitDownloadCompleted(arg1:types.Download):Promise<void>;
 
 export function EmitDownloadsUpdate(arg1:Array<types.Download>):Promise<void>;
@@ -24,7 +26,11 @@ export function EmitOneTimeShutdown(arg1:boolean):Promise<void>;
 
 export function EmitSettingsUpdated(arg1:types.Settings):Promise<void>;
 
+export function EmitThrottleState(arg1:types.ThrottleState):Promise<void>;
+
 export function GetAppVersion():Promise<string>;
+
+export function GetBandwidthStats(arg1:string):Promise<types.BandwidthStats>;
 
 export function GetBoostSpeed():Promise<boolean>;
 
@@ -42,6 +48,8 @@ export function GetSettings():Promise<types.Settings>;
 
 export function GetSystemAccentColor():Promise<string>;
 
+export function GetThrottleState():Promise<types.ThrottleState>;
+
 export function InspectSource(arg1:types.InspectRequest):Promise<types.InspectResult>;
 
 export function MinimizeToTray():Promise<void>;
@@ -57,6 +65,8 @@ export function OpenExternalURL(arg1:string):Promise<void>;
 export function OpenFolder(arg1:string):Promise<void>;
 
 export function OpenLogFile():Promise<void>;
+
+export function OverrideAutoThrottle():Promise<void>;
 
 export function PauseAll():Promise<void>;
 

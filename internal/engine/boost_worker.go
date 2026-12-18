@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	boostWriteBufSize = 512 * 1024  // 512 KB buffered WriteAt
-	boostMinSplitSize = 1024 * 1024 // 1 MB minimum remaining bytes to split
+	boostWriteBufSize = 512 * 1024     // 512 KB buffered WriteAt
+	boostMinSplitSize = 4 * 1024 * 1024 // 4 MB minimum remaining bytes to split
 )
 
 var errBoostFallback = errors.New("fallback to normal mode")
@@ -25,11 +25,11 @@ var boostHTTPClient = &http.Client{
 	Timeout: 0,
 	Transport: &http.Transport{
 		MaxIdleConns:        128,
-		MaxIdleConnsPerHost: 64,
-		MaxConnsPerHost:     64,
+		MaxIdleConnsPerHost: 32,
+		MaxConnsPerHost:     32,
 		IdleConnTimeout:     90 * time.Second,
 		DisableCompression:  true,
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2:   false,
 		ReadBufferSize:      256 * 1024,
 		WriteBufferSize:     256 * 1024,
 	},
@@ -38,16 +38,14 @@ var boostHTTPClient = &http.Client{
 func adaptiveSegmentCount(size int64) int {
 	const MB = 1024 * 1024
 	switch {
-	case size < 512*1024:
+	case size < 2*MB:
 		return 1
-	case size < 5*MB:
-		return 2
-	case size <= 100*MB:
+	case size <= 20*MB:
+		return 4
+	case size <= 200*MB:
 		return 8
-	case size <= 500*MB:
-		return 16
 	default:
-		return 24
+		return 12
 	}
 }
 
@@ -251,6 +249,38 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 	_ = f.Close()
 
 	if errors.Is(firstErr, errBoostFallback) && ctx.Err() == nil {
+		// Short backoff on 429/503/416 before falling back to conservative 2-segment normal mode.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(750 * time.Millisecond):
+		}
+		// Sync partial progress into d.Segments so runHTTPDownload resumes without re-downloading.
+		d.Size = probe.Size
+		d.ETag = probe.ETag
+		d.LastModified = probe.LastModified
+		for i := range segs {
+			segEnd := segs[i].Offset + int64(segs[i].Size)
+			var doneBytes int64
+			for _, c := range pool.chunks {
+				if c.start >= segs[i].Offset && c.start < segEnd {
+					cEnd := c.end + 1
+					if cEnd > segEnd {
+						cEnd = segEnd
+					}
+					cCur := c.cursor
+					if cCur > cEnd {
+						cCur = cEnd
+					}
+					if cCur > c.start {
+						doneBytes += cCur - c.start
+					}
+				}
+			}
+			segs[i].Done = float64(doneBytes)
+		}
+		d.Segments = segs
+		d.Packets = pkts
 		return runHTTPDownload(ctx, d, 2, limiter, hooks)
 	}
 	if firstErr != nil {
@@ -319,6 +349,16 @@ func downloadBoostChunk(
 	*writeBuf = (*writeBuf)[:0]
 	bufOffset := startPos
 
+	reportProgress := func(pos, delta int64) {
+		if onProgress != nil && totalSize > 0 && logicalSegs > 0 && delta > 0 {
+			segIdx := int(pos * int64(logicalSegs) / totalSize)
+			if segIdx >= logicalSegs {
+				segIdx = logicalSegs - 1
+			}
+			onProgress(segIdx, delta)
+		}
+	}
+
 	flush := func() error {
 		if len(*writeBuf) == 0 {
 			return nil
@@ -327,13 +367,6 @@ func downloadBoostChunk(
 			return fmt.Errorf("write file: %w", wErr)
 		}
 		nBytes := int64(len(*writeBuf))
-		if onProgress != nil && totalSize > 0 && logicalSegs > 0 {
-			segIdx := int(bufOffset * int64(logicalSegs) / totalSize)
-			if segIdx >= logicalSegs {
-				segIdx = logicalSegs - 1
-			}
-			onProgress(segIdx, nBytes)
-		}
 		pool.advance(chunk, nBytes)
 		bufOffset += nBytes
 		*writeBuf = (*writeBuf)[:0]
@@ -364,6 +397,7 @@ func downloadBoostChunk(
 				}
 			}
 			*writeBuf = append(*writeBuf, readBuf[:n]...)
+			reportProgress(pendingPos, int64(n))
 			if len(*writeBuf) >= boostWriteBufSize || (pendingPos+int64(n) > curEnd) {
 				if err := flush(); err != nil {
 					return err

@@ -22,6 +22,10 @@ export function EmitAllFinished() {
   return window['go']['app']['App']['EmitAllFinished']();
 }
 
+export function EmitBandwidthCapWarning(arg1, arg2, arg3) {
+  return window['go']['app']['App']['EmitBandwidthCapWarning'](arg1, arg2, arg3);
+}
+
 export function EmitDownloadCompleted(arg1) {
   return window['go']['app']['App']['EmitDownloadCompleted'](arg1);
 }
@@ -42,8 +46,16 @@ export function EmitSettingsUpdated(arg1) {
   return window['go']['app']['App']['EmitSettingsUpdated'](arg1);
 }
 
+export function EmitThrottleState(arg1) {
+  return window['go']['app']['App']['EmitThrottleState'](arg1);
+}
+
 export function GetAppVersion() {
   return window['go']['app']['App']['GetAppVersion']();
+}
+
+export function GetBandwidthStats(arg1) {
+  return window['go']['app']['App']['GetBandwidthStats'](arg1);
 }
 
 export function GetBoostSpeed() {
@@ -78,6 +90,10 @@ export function GetSystemAccentColor() {
   return window['go']['app']['App']['GetSystemAccentColor']();
 }
 
+export function GetThrottleState() {
+  return window['go']['app']['App']['GetThrottleState']();
+}
+
 export function InspectSource(arg1) {
   return window['go']['app']['App']['InspectSource'](arg1);
 }
@@ -108,6 +124,10 @@ export function OpenFolder(arg1) {
 
 export function OpenLogFile() {
   return window['go']['app']['App']['OpenLogFile']();
+}
+
+export function OverrideAutoThrottle() {
+  return window['go']['app']['App']['OverrideAutoThrottle']();
 }
 
 export function PauseAll() {
