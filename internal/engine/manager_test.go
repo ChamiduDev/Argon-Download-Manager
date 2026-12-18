@@ -26,7 +26,9 @@ func (noopEmitter) EmitDownloadCompleted(types.Download) {}
 func (noopEmitter) EmitNotice(string, string)            {}
 func (noopEmitter) EmitAllFinished()                     {}
 func (noopEmitter) EmitOneTimeShutdown(bool)             {}
-func (noopEmitter) EmitSettingsUpdated(types.Settings)   {}
+func (noopEmitter) EmitSettingsUpdated(types.Settings)                   {}
+func (noopEmitter) EmitThrottleState(types.ThrottleState)                {}
+func (noopEmitter) EmitBandwidthCapWarning(int, int64, float64)          {}
 
 func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 	payload := bytes.Repeat([]byte("FlashGetGoPayload-0123456789ABCDEF"), 4096) // ~131 KB

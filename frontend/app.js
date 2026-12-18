@@ -43,9 +43,18 @@
     return (b / 1024 ** i).toFixed(i > 1 ? (i > 2 ? 2 : 1) : 0) + ' ' + u[i];
   };
   const mbs = b => (b / 1048576).toFixed(2) + ' MB/s';
+  const etaHistory = new Map();
   const eta = t => {
-    if (t.status !== 'downloading' || !t.speed) return '—';
-    const s = Math.ceil((t.size - t.downloaded) / t.speed);
+    if (t.status !== 'downloading' || !Number.isFinite(t.speed) || t.speed < 1024 || !t.size || t.downloaded >= t.size) {
+      etaHistory.delete(t.id);
+      return '--';
+    }
+    const raw = (t.size - t.downloaded) / t.speed;
+    const prev = etaHistory.get(t.id);
+    const smoothed = prev ? 0.3 * raw + 0.7 * prev : raw;
+    etaHistory.set(t.id, smoothed);
+    if (!Number.isFinite(smoothed) || smoothed > 99 * 3600) return '>99h';
+    const s = Math.max(1, Math.ceil(smoothed));
     return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
   };
   const pct = (a, b) => b ? Math.min(100, a / b * 100) : 0;
@@ -285,7 +294,7 @@
     const ids = new Set(tasks.map(t => t.id));
     cards.forEach((c, id) => {
       if (ids.has(id)) return;
-      cards.delete(id); history.delete(id);
+      cards.delete(id); history.delete(id); etaHistory.delete(id);
       c.el.classList.add('leaving'); setTimeout(() => c.el.remove(), 200);
     });
     const test = FILTERS.find(f => f[0] === filter)[3];
@@ -500,6 +509,42 @@
   $('#btnTheme').onclick = () => run(save({ theme: settings.theme === 'dark' ? 'light' : 'dark' }));
   $('#speedLimit').onchange = e => run(save({ downLimit: Number(e.target.value) }));
   $('#sideBoostToggle').onchange = e => run(Backend.SetBoostSpeed(e.target.checked));
+  $('#btnThrottleOverride').onclick = () => run(Backend.OverrideAutoThrottle());
+
+  let bwRange = '30d';
+  async function loadAnalytics() {
+    try {
+      const st = await Backend.GetBandwidthStats(bwRange);
+      $('#bwTotalDown').textContent = bytes(st.totalDown);
+      $('#bwTotalUp').textContent = bytes(st.totalUp);
+      const boostPct = st.totalDown > 0 ? Math.min(100, st.totalBoost / st.totalDown * 100) : 0;
+      $('#bwBoostShare').textContent = boostPct.toFixed(0) + '%';
+      $('#bwCapStatus').textContent = st.dataCapGB > 0
+        ? `${bytes(st.monthDown)} / ${st.dataCapGB} GB (${st.capPct.toFixed(0)}%)`
+        : 'Unlimited';
+
+      const days = st.days || [];
+      const svg = $('#bwChart');
+      const w = 640, h = 180, padB = 20, chartH = h - padB - 10;
+      const max = Math.max(...days.map(d => d.downloaded), 1);
+      const barW = days.length ? Math.max(2, (w - 20) / days.length - 2) : 8;
+      svg.innerHTML = days.map((d, i) => {
+        const x = 10 + i * ((w - 20) / days.length);
+        const bh = Math.max(d.downloaded > 0 ? 2 : 0, (d.downloaded / max) * chartH);
+        const bsh = Math.max(d.boostBytes > 0 ? 2 : 0, (d.boostBytes / max) * chartH);
+        return `<g><title>${esc(d.date)}: ↓ ${bytes(d.downloaded)} (Boost ${bytes(d.boostBytes)}) · ↑ ${bytes(d.uploaded)}</title>`
+          + `<rect x="${x.toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="var(--accent)" opacity="0.85"/>`
+          + (bsh > 0 ? `<rect x="${x.toFixed(1)}" y="${(h - padB - bsh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bsh.toFixed(1)}" rx="2" fill="var(--violet)"/>` : '')
+          + `</g>`;
+      }).join('');
+    } catch (err) { toast('Analytics error', String(err)); }
+  }
+  $('#btnAnalytics').onclick = () => { $('#dlgAnalytics').showModal(); loadAnalytics(); };
+  $$('[data-bwrange]').forEach(b => b.onclick = () => {
+    bwRange = b.dataset.bwrange;
+    $$('[data-bwrange]').forEach(x => x.classList.toggle('active', x === b));
+    loadAnalytics();
+  });
   $('#btnPauseAll').onclick = () => run(Backend.PauseAll());
   $('#btnResumeAll').onclick = () => run(Backend.ResumeAll());
 
@@ -881,6 +926,16 @@
     applySettings(settings);
     if ($('#dlgSettings').open) fillForm(settings);
   });
+  function applyThrottleUI(st) {
+    const chip = $('#throttleChip');
+    if (!chip) return;
+    chip.hidden = !(st && st.active);
+    if (st && st.active) $('#throttleText').textContent = `Throttled (${st.reason || 'Busy'})`;
+  }
+  Backend.on('throttle:state', applyThrottleUI);
+  Backend.on('bandwidth:cap-warning', ({ pct: p, monthDown, capGB }) => {
+    toast(`Monthly data cap ${p >= 100 ? 'reached' : 'warning'} (${p}%)`, `${bytes(monthDown)} used of ${capGB} GB monthly cap.`);
+  });
   Backend.on('update:available', info => {
     if (!info || !info.available) return;
     toast(`Update available: ${info.latestVersion}`, info.assetName || 'Click to view release notes and install.', [['Later'], ['Update Now', () => showUpdateModal(info), 'primary']], 12000);
@@ -914,6 +969,7 @@
       // The header toggle's saved choice wins over the backend default on first load.
       try { settings.theme = localStorage.getItem('fg.theme') || settings.theme || 'dark'; } catch (e) {}
       syncOnceShutdown(onceShutdown);
+      applyThrottleUI(await Backend.GetThrottleState().catch(() => ({ active: false })));
       onUpdate(await Backend.GetDownloads());
       Backend.start();
     } catch (err) {

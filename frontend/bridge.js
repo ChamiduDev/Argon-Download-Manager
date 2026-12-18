@@ -8,7 +8,8 @@
     'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
     'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64',
-    'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate'
+    'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate',
+    'GetBandwidthStats', 'GetThrottleState', 'OverrideAutoThrottle'
   ];
   const wails = window.go && ((window.go.app && window.go.app.App) || (window.go.main && window.go.main.App));
   const mock = window.MockBackend;

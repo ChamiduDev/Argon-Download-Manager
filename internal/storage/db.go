@@ -112,6 +112,13 @@ CREATE TABLE IF NOT EXISTS packets (
 	state       TEXT NOT NULL DEFAULT 'pending',
 	PRIMARY KEY (download_id, pkt_index)
 );
+
+CREATE TABLE IF NOT EXISTS bandwidth_usage (
+	date        TEXT PRIMARY KEY,
+	downloaded  INTEGER NOT NULL DEFAULT 0,
+	uploaded    INTEGER NOT NULL DEFAULT 0,
+	boost_bytes INTEGER NOT NULL DEFAULT 0
+);
 `
 	_, err := db.Exec(schema)
 	if err != nil {

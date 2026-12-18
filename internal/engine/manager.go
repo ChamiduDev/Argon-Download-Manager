@@ -25,14 +25,25 @@ type EventEmitter interface {
 	EmitAllFinished()
 	EmitOneTimeShutdown(enabled bool)
 	EmitSettingsUpdated(cfg types.Settings)
+	EmitThrottleState(st types.ThrottleState)
+	EmitBandwidthCapWarning(pct int, monthDown int64, capGB float64)
 }
 
 type Manager struct {
-	mu              sync.RWMutex
-	store           *storage.Store
-	settings        types.Settings
-	oneTimeShutdown bool
-	tasks           []*types.Download
+	mu               sync.RWMutex
+	store            *storage.Store
+	settings         types.Settings
+	oneTimeShutdown  bool
+	throttled          bool
+	throttleReason     string
+	throttleOverride   bool
+	lastThrottleSwitch time.Time
+	bwDownPending      int64
+	bwUpPending      int64
+	bwBoostPending   int64
+	lastCapWarnDay   string
+	lastCapWarnPct   int
+	tasks            []*types.Download
 	cancels     map[string]context.CancelFunc
 	lastBytes   map[string]int64
 	lastUpBytes map[string]int64
@@ -114,6 +125,77 @@ func (m *Manager) GetBoostSpeed() bool {
 	return m.settings.BoostSpeed
 }
 
+func (m *Manager) GetBandwidthStats(rangeStr string) (types.BandwidthStats, error) {
+	m.mu.RLock()
+	capGB := m.settings.DataCapGB
+	m.mu.RUnlock()
+	return m.store.GetBandwidthStats(rangeStr, capGB)
+}
+
+func (m *Manager) GetThrottleState() types.ThrottleState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return types.ThrottleState{
+		Active:     m.throttled,
+		Reason:     m.throttleReason,
+		Overridden: m.throttleOverride,
+	}
+}
+
+func (m *Manager) ApplyAutoThrottle(busy bool, reason string) {
+	m.mu.Lock()
+	var emitState *types.ThrottleState
+	now := time.Now()
+	if !m.settings.AutoThrottle {
+		if m.throttled || m.throttleOverride {
+			m.throttled = false
+			m.throttleReason = ""
+			m.throttleOverride = false
+			m.lastThrottleSwitch = now
+			m.downLimiter.SetLimitKBps(m.settings.DownLimit)
+			st := types.ThrottleState{}
+			emitState = &st
+		}
+	} else if busy && !m.throttled && !m.throttleOverride && now.Sub(m.lastThrottleSwitch) >= 5*time.Second {
+		limit := m.settings.ThrottleLimitKBps
+		if limit <= 0 {
+			limit = 512
+		}
+		m.throttled = true
+		m.throttleReason = reason
+		m.lastThrottleSwitch = now
+		m.downLimiter.SetLimitKBps(limit)
+		st := types.ThrottleState{Active: true, Reason: reason, Overridden: false}
+		emitState = &st
+	} else if !busy && (m.throttled || m.throttleOverride) && now.Sub(m.lastThrottleSwitch) >= 5*time.Second {
+		m.throttled = false
+		m.throttleReason = ""
+		m.throttleOverride = false
+		m.lastThrottleSwitch = now
+		m.downLimiter.SetLimitKBps(m.settings.DownLimit)
+		st := types.ThrottleState{}
+		emitState = &st
+	}
+	m.mu.Unlock()
+
+	if emitState != nil && m.emitter != nil {
+		m.emitter.EmitThrottleState(*emitState)
+	}
+}
+
+func (m *Manager) OverrideAutoThrottle() {
+	m.mu.Lock()
+	m.throttleOverride = true
+	m.throttled = false
+	m.downLimiter.SetLimitKBps(m.settings.DownLimit)
+	st := types.ThrottleState{Active: false, Reason: m.throttleReason, Overridden: true}
+	m.mu.Unlock()
+
+	if m.emitter != nil {
+		m.emitter.EmitThrottleState(st)
+	}
+}
+
 func (m *Manager) SetBoostSpeed(enabled bool) error {
 	m.mu.Lock()
 	cfg := m.settings
@@ -166,7 +248,9 @@ func (m *Manager) UpdateSettings(cfg types.Settings) error {
 
 	m.mu.Lock()
 	m.settings = cfg
-	m.downLimiter.SetLimitKBps(cfg.DownLimit)
+	if !m.throttled {
+		m.downLimiter.SetLimitKBps(cfg.DownLimit)
+	}
 	m.upLimiter.SetLimitKBps(cfg.UpLimit)
 	m.promoteLocked()
 	snap := m.snapshotLocked()
@@ -595,7 +679,7 @@ func (m *Manager) tickerLoop() {
 		case <-uiTick.C:
 			ticks++
 			m.mu.Lock()
-			boost := m.settings.BoostSpeed
+			boost := m.settings.BoostSpeed && !m.throttled
 			if !boost && ticks%2 != 0 {
 				m.mu.Unlock()
 				continue
@@ -609,24 +693,64 @@ func (m *Manager) tickerLoop() {
 				if t.Status == types.StatusDownloading || t.Status == types.StatusSeeding {
 					hasActive = true
 					prev := m.lastBytes[t.ID]
-					inst := float64(t.Downloaded-prev) / dt
-					if inst < 0 {
-						inst = 0
+					deltaDown := t.Downloaded - prev
+					if deltaDown < 0 {
+						deltaDown = 0
 					}
+					inst := float64(deltaDown) / dt
 					t.Speed = 0.35*inst + 0.65*t.Speed
+					if t.Speed < 1 {
+						t.Speed = 0
+					}
 					m.lastBytes[t.ID] = t.Downloaded
+					m.bwDownPending += deltaDown
+					if boost && t.Type == types.TypeHTTP {
+						m.bwBoostPending += deltaDown
+					}
 
 					prevUp := m.lastUpBytes[t.ID]
-					instUp := float64(t.Uploaded-prevUp) / dt
-					if instUp < 0 {
-						instUp = 0
+					deltaUp := t.Uploaded - prevUp
+					if deltaUp < 0 {
+						deltaUp = 0
 					}
+					instUp := float64(deltaUp) / dt
 					t.UpSpeed = 0.35*instUp + 0.65*t.UpSpeed
 					m.lastUpBytes[t.ID] = t.Uploaded
+					m.bwUpPending += deltaUp
 
 					if ticks%10 == 0 && m.dirty[t.ID] {
 						_ = m.store.SaveProgress(t)
 						m.dirty[t.ID] = false
+					}
+				}
+			}
+			var capWarnPct int
+			var capWarnMonth int64
+			var capWarnGB float64
+			if ticks%10 == 0 && (m.bwDownPending > 0 || m.bwUpPending > 0) {
+				today := time.Now().Format("2006-01-02")
+				_ = m.store.AddBandwidthSample(today, m.bwDownPending, m.bwUpPending, m.bwBoostPending)
+				m.bwDownPending = 0
+				m.bwUpPending = 0
+				m.bwBoostPending = 0
+
+				if m.settings.DataCapGB > 0 {
+					if st, err := m.store.GetBandwidthStats("30d", m.settings.DataCapGB); err == nil {
+						if m.lastCapWarnDay != today {
+							m.lastCapWarnDay = today
+							m.lastCapWarnPct = 0
+						}
+						if st.CapPct >= 100 && m.lastCapWarnPct < 100 {
+							m.lastCapWarnPct = 100
+							capWarnPct = 100
+							capWarnMonth = st.MonthDown
+							capWarnGB = m.settings.DataCapGB
+						} else if st.CapPct >= 80 && m.lastCapWarnPct < 80 {
+							m.lastCapWarnPct = 80
+							capWarnPct = 80
+							capWarnMonth = st.MonthDown
+							capWarnGB = m.settings.DataCapGB
+						}
 					}
 				}
 			}
@@ -635,6 +759,9 @@ func (m *Manager) tickerLoop() {
 				snap = m.snapshotLocked()
 			}
 			m.mu.Unlock()
+			if capWarnPct > 0 && m.emitter != nil {
+				m.emitter.EmitBandwidthCapWarning(capWarnPct, capWarnMonth, capWarnGB)
+			}
 			if hasActive && m.emitter != nil {
 				m.emitter.EmitDownloadsUpdate(snap)
 			}
@@ -729,7 +856,11 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 						cur.LastModified = lastMod
 						cur.Segments = segs
 						cur.Packets = pkts
-						cur.Downloaded = 0
+						var doneSum int64
+						for _, s := range segs {
+							doneSum += int64(s.Done)
+						}
+						cur.Downloaded = doneSum
 						_ = m.store.UpdateDownloadMeta(cur)
 						_ = m.store.ReplaceSegmentsAndPackets(cur)
 					}
@@ -746,7 +877,7 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 					m.mu.Unlock()
 				},
 			}
-			if cfg.BoostSpeed {
+			if cfg.BoostSpeed && !m.throttled {
 				err = runBoostHTTPDownload(ctx, &dlCopy, m.downLimiter, hooks)
 			} else {
 				err = runHTTPDownload(ctx, &dlCopy, segCount, m.downLimiter, hooks)
@@ -840,6 +971,21 @@ func (m *Manager) onWorkerDone(id string, err error) {
 		t.Status = types.StatusCompleted
 		cp := *t
 		completed = &cp
+	}
+
+	// Scrub sensitive session cookies/headers once a task finishes so they aren't persisted long-term.
+	if t.Status == types.StatusCompleted {
+		t.Cookies = ""
+		if t.HeadersRaw != "" {
+			var kept []string
+			for _, line := range strings.Split(t.HeadersRaw, "\n") {
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "cookie:") {
+					kept = append(kept, line)
+				}
+			}
+			t.HeadersRaw = strings.Join(kept, "\n")
+		}
+		_ = m.store.UpdateDownloadMeta(t)
 	}
 
 	_ = m.store.SaveProgress(t)

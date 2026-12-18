@@ -53,6 +53,10 @@ func applyHeaders(req *http.Request, rawHeaders, cookies string) {
 	req.Header.Set("User-Agent", "Argon-Download-Manager/1.0")
 	if hMap, err := system.ParseHeaders(rawHeaders); err == nil {
 		for k, v := range hMap {
+			if strings.EqualFold(k, "Cookie") && cookies == "" {
+				cookies = v
+				continue
+			}
 			req.Header.Set(k, v)
 		}
 	}

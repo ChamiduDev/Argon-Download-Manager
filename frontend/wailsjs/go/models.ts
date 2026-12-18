@@ -120,6 +120,68 @@ export namespace types {
 		    return a;
 		}
 	}
+	export class BandwidthDay {
+	    date: string;
+	    downloaded: number;
+	    uploaded: number;
+	    boostBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BandwidthDay(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.downloaded = source["downloaded"];
+	        this.uploaded = source["uploaded"];
+	        this.boostBytes = source["boostBytes"];
+	    }
+	}
+	export class BandwidthStats {
+	    range: string;
+	    totalDown: number;
+	    totalUp: number;
+	    totalBoost: number;
+	    monthDown: number;
+	    dataCapGB: number;
+	    capPct: number;
+	    days: BandwidthDay[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BandwidthStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.range = source["range"];
+	        this.totalDown = source["totalDown"];
+	        this.totalUp = source["totalUp"];
+	        this.totalBoost = source["totalBoost"];
+	        this.monthDown = source["monthDown"];
+	        this.dataCapGB = source["dataCapGB"];
+	        this.capPct = source["capPct"];
+	        this.days = this.convertValues(source["days"], BandwidthDay);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ChecksumResult {
 	    actual: string;
 	    match?: boolean;
@@ -356,6 +418,10 @@ export namespace types {
 	    tray: boolean;
 	    launchAtStartup: boolean;
 	    boostSpeed: boolean;
+	    syncCookies: boolean;
+	    autoThrottle: boolean;
+	    throttleLimitKBps: number;
+	    dataCapGB: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -393,6 +459,26 @@ export namespace types {
 	        this.tray = source["tray"];
 	        this.launchAtStartup = source["launchAtStartup"];
 	        this.boostSpeed = source["boostSpeed"];
+	        this.syncCookies = source["syncCookies"];
+	        this.autoThrottle = source["autoThrottle"];
+	        this.throttleLimitKBps = source["throttleLimitKBps"];
+	        this.dataCapGB = source["dataCapGB"];
+	    }
+	}
+	export class ThrottleState {
+	    active: boolean;
+	    reason: string;
+	    overridden: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThrottleState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.reason = source["reason"];
+	        this.overridden = source["overridden"];
 	    }
 	}
 

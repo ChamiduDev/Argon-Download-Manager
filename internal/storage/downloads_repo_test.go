@@ -60,4 +60,19 @@ func TestStoreCRUDAndPriority(t *testing.T) {
 	if list[1].Status != types.StatusPaused || list[1].Packets[0].State != types.PacketPending {
 		t.Fatalf("expected recovered paused/pending state, got status=%s pkt=%s", list[1].Status, list[1].Packets[0].State)
 	}
+
+	today := time.Now().Format("2006-01-02")
+	if err := store.AddBandwidthSample(today, 512*1024*1024, 64*1024*1024, 256*1024*1024); err != nil {
+		t.Fatalf("add bandwidth sample: %v", err)
+	}
+	stats, err := store.GetBandwidthStats("7d", 1.0)
+	if err != nil {
+		t.Fatalf("get bandwidth stats: %v", err)
+	}
+	if len(stats.Days) != 7 || stats.TotalDown != 512*1024*1024 || stats.TotalBoost != 256*1024*1024 {
+		t.Fatalf("unexpected bandwidth stats: %+v", stats)
+	}
+	if stats.CapPct < 49.0 || stats.CapPct > 51.0 {
+		t.Fatalf("expected ~50%% cap usage, got %.2f%%", stats.CapPct)
+	}
 }

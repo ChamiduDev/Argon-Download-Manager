@@ -53,6 +53,11 @@
         <span class="boost-label"><span data-icon="bolt"></span>Boost Speed</span>
         <input type="checkbox" id="sideBoostToggle"><i></i>
       </label>
+      <div class="throttle-chip" id="throttleChip" hidden>
+        <span id="throttleText">Auto-throttled</span>
+        <button type="button" class="btn small" id="btnThrottleOverride">Override</button>
+      </div>
+      <button type="button" class="btn small" id="btnAnalytics"><span data-icon="gauge"></span>Bandwidth Analytics</button>
     </div>
   </aside>
 
@@ -219,6 +224,11 @@
             <label class="field">Night window end<input type="time" name="nightEnd"></label>
           </div>
           <label class="switch"><span>Auto-shutdown PC when all finish <small>30 second warning first</small></span><input type="checkbox" name="autoShutdown"><i></i></label>
+          <label class="switch"><span>Smart network auto-throttle <small>Throttle during calls/meetings or fullscreen apps</small></span><input type="checkbox" name="autoThrottle"><i></i></label>
+          <div class="two">
+            <label class="field">Auto-throttle limit (KB/s)<input type="number" name="throttleLimitKBps" min="64" step="64"></label>
+            <label class="field">Monthly data cap (GB)<input type="number" name="dataCapGB" min="0" step="1"><small>0 = unlimited</small></label>
+          </div>
         </section>
         <section data-pane="torrents" hidden>
           <label class="switch"><span>Stop seeding at ratio</span><input type="checkbox" name="stopSeeding"><i></i></label>
@@ -243,6 +253,7 @@
             </ol>
           </div>
           <label class="switch"><span>Monitor clipboard for links</span><input type="checkbox" name="clipboard"><i></i></label>
+          <label class="switch"><span>Sync browser cookies &amp; headers <small>Forward cookies &amp; User-Agent from extension</small></span><input type="checkbox" name="syncCookies"><i></i></label>
           <label class="switch"><span>Minimize to tray on close</span><input type="checkbox" name="tray"><i></i></label>
           <label class="switch"><span>Launch at Windows startup</span><input type="checkbox" name="launchAtStartup"><i></i></label>
         </section>
@@ -355,6 +366,34 @@
   <div class="modal-foot">
     <button type="button" class="btn" data-close id="btnUpdateLater">Later</button>
     <button type="button" class="btn primary" id="btnUpdateNow">Update Now</button>
+  </div>
+</dialog>
+
+<!-- Bandwidth Analytics -->
+<dialog id="dlgAnalytics" class="modal wide">
+  <div class="modal-head">
+    <h2>Bandwidth Analytics</h2>
+    <div class="inline">
+      <div class="seg-tabs" id="bwRangeTabs">
+        <button type="button" data-bwrange="7d">7d</button>
+        <button type="button" class="active" data-bwrange="30d">30d</button>
+        <button type="button" data-bwrange="90d">90d</button>
+      </div>
+      <button type="button" class="icon-btn" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+  </div>
+  <div class="modal-body">
+    <div class="bw-stats num">
+      <div class="bw-card"><small>Downloaded</small><b id="bwTotalDown">0 B</b></div>
+      <div class="bw-card"><small>Uploaded</small><b id="bwTotalUp">0 B</b></div>
+      <div class="bw-card"><small>Boost Share</small><b id="bwBoostShare">0%</b></div>
+      <div class="bw-card"><small>Monthly Cap</small><b id="bwCapStatus">Unlimited</b></div>
+    </div>
+    <svg class="bw-chart" id="bwChart" viewBox="0 0 640 180" preserveAspectRatio="none"></svg>
+    <div class="pkt-legend">
+      <span><i class="dot" style="background:var(--accent)"></i>Normal / Total Downloaded</span>
+      <span><i class="dot" style="background:var(--violet)"></i>Boost Mode</span>
+    </div>
   </div>
 </dialog>
 

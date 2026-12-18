@@ -162,8 +162,36 @@ type Settings struct {
 	ExtPort         int     `json:"extPort"`
 	Clipboard       bool    `json:"clipboard"`
 	Tray            bool    `json:"tray"`
-	LaunchAtStartup bool    `json:"launchAtStartup"`
-	BoostSpeed      bool    `json:"boostSpeed"`
+	LaunchAtStartup   bool    `json:"launchAtStartup"`
+	BoostSpeed        bool    `json:"boostSpeed"`
+	SyncCookies       bool    `json:"syncCookies"`
+	AutoThrottle      bool    `json:"autoThrottle"`
+	ThrottleLimitKBps int     `json:"throttleLimitKBps"`
+	DataCapGB         float64 `json:"dataCapGB"`
+}
+
+type BandwidthDay struct {
+	Date       string `json:"date"`
+	Downloaded int64  `json:"downloaded"`
+	Uploaded   int64  `json:"uploaded"`
+	BoostBytes int64  `json:"boostBytes"`
+}
+
+type BandwidthStats struct {
+	Range      string         `json:"range"`
+	TotalDown  int64          `json:"totalDown"`
+	TotalUp    int64          `json:"totalUp"`
+	TotalBoost int64          `json:"totalBoost"`
+	MonthDown  int64          `json:"monthDown"`
+	DataCapGB  float64        `json:"dataCapGB"`
+	CapPct     float64        `json:"capPct"`
+	Days       []BandwidthDay `json:"days"`
+}
+
+type ThrottleState struct {
+	Active     bool   `json:"active"`
+	Reason     string `json:"reason"`
+	Overridden bool   `json:"overridden"`
 }
 
 func DefaultSettings() Settings {
@@ -199,8 +227,12 @@ func DefaultSettings() Settings {
 		DHT:           true,
 		PEX:           true,
 		ExtPort:       6800,
-		Clipboard:     true,
-		Tray:          true,
-		BoostSpeed:    false,
+		Clipboard:         true,
+		Tray:              true,
+		BoostSpeed:        false,
+		SyncCookies:       false,
+		AutoThrottle:      false,
+		ThrottleLimitKBps: 512,
+		DataCapGB:         0,
 	}
 }
