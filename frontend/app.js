@@ -582,7 +582,7 @@
         msg.textContent = `Update available: ${info.latestVersion}`;
         showUpdateModal(info);
       } else {
-        msg.textContent = `You are up to date (${(info && info.currentVersion) || 'v1.0.5'}).`;
+        msg.textContent = `You are up to date (${(info && info.currentVersion) || 'v1.1.1'}).`;
       }
     } catch (err) {
       msg.textContent = 'Update check failed: ' + err;
@@ -896,6 +896,7 @@
 
   (async function init() {
     try {
+      Backend.GetAppVersion().then(v => { if (v) $('#aboutVersion').textContent = v; }).catch(() => {});
       sysAccent = await Backend.GetSystemAccentColor().catch(() => '#3b6cf6');
       onceShutdown = !!(await Backend.GetOneTimeShutdown().catch(() => false));
       settings = (await Backend.GetSettings()) || {};

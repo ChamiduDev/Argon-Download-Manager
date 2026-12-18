@@ -9,6 +9,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
 	"flashget-go/internal/app"
+	"flashget-go/internal/system"
 )
 
 //go:embed all:frontend
@@ -20,7 +21,11 @@ var extensionAssets embed.FS
 //go:embed build/windows/icon.ico
 var trayIcon []byte
 
+//go:embed wails.json
+var wailsConfig []byte
+
 func main() {
+	system.SetCurrentVersionFromWailsJSON(wailsConfig)
 	application := app.New()
 	application.SetExtensionFS(extensionAssets)
 	application.SetTrayIcon(trayIcon)

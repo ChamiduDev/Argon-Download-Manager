@@ -17,10 +17,33 @@ import (
 	"time"
 )
 
-const (
-	CurrentVersion         = "v1.0.5"
-	GitHubLatestReleaseURL = "https://api.github.com/repos/ChamiduDev/Argon-Download-Manager/releases/latest"
-)
+const GitHubLatestReleaseURL = "https://api.github.com/repos/ChamiduDev/Argon-Download-Manager/releases/latest"
+
+// CurrentVersion is the running application version.
+// It defaults to v1.1.1 and is automatically synced from wails.json at startup (or via -ldflags).
+var CurrentVersion = "v1.1.1"
+
+func SetCurrentVersion(v string) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(v), "v") {
+		v = "v" + v
+	}
+	CurrentVersion = v
+}
+
+func SetCurrentVersionFromWailsJSON(raw []byte) {
+	var doc struct {
+		Info struct {
+			ProductVersion string `json:"productVersion"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(raw, &doc); err == nil && doc.Info.ProductVersion != "" {
+		SetCurrentVersion(doc.Info.ProductVersion)
+	}
+}
 
 type UpdateInfo struct {
 	Available      bool   `json:"available"`
