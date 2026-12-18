@@ -22,7 +22,11 @@ export function EmitNotice(arg1:string,arg2:string):Promise<void>;
 
 export function EmitOneTimeShutdown(arg1:boolean):Promise<void>;
 
+export function EmitSettingsUpdated(arg1:types.Settings):Promise<void>;
+
 export function GetAppVersion():Promise<string>;
+
+export function GetBoostSpeed():Promise<boolean>;
 
 export function GetDefaultSettings():Promise<types.Settings>;
 
@@ -77,6 +81,8 @@ export function RetryDownload(arg1:string):Promise<void>;
 export function SaveSettings(arg1:types.Settings):Promise<types.Settings>;
 
 export function SelectFolder(arg1:string):Promise<string>;
+
+export function SetBoostSpeed(arg1:boolean):Promise<void>;
 
 export function SetExtensionFS(arg1:embed.FS):Promise<void>;
 

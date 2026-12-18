@@ -24,6 +24,7 @@ type EventEmitter interface {
 	EmitNotice(title, message string)
 	EmitAllFinished()
 	EmitOneTimeShutdown(enabled bool)
+	EmitSettingsUpdated(cfg types.Settings)
 }
 
 type Manager struct {
@@ -107,6 +108,29 @@ func (m *Manager) Settings() types.Settings {
 	return m.settings
 }
 
+func (m *Manager) GetBoostSpeed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.settings.BoostSpeed
+}
+
+func (m *Manager) SetBoostSpeed(enabled bool) error {
+	m.mu.Lock()
+	cfg := m.settings
+	cfg.BoostSpeed = enabled
+	if err := m.store.SaveSettings(cfg); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.settings = cfg
+	m.mu.Unlock()
+
+	if m.emitter != nil {
+		m.emitter.EmitSettingsUpdated(cfg)
+	}
+	return nil
+}
+
 func (m *Manager) SetOneTimeShutdown(enabled bool) {
 	m.mu.Lock()
 	m.oneTimeShutdown = enabled
@@ -150,6 +174,7 @@ func (m *Manager) UpdateSettings(cfg types.Settings) error {
 
 	if m.emitter != nil {
 		m.emitter.EmitDownloadsUpdate(snap)
+		m.emitter.EmitSettingsUpdated(cfg)
 	}
 	return nil
 }
@@ -560,7 +585,7 @@ func (m *Manager) CheckScheduleTick(nowMs int64) {
 }
 
 func (m *Manager) tickerLoop() {
-	uiTick := time.NewTicker(500 * time.Millisecond)
+	uiTick := time.NewTicker(200 * time.Millisecond)
 	defer uiTick.Stop()
 	ticks := 0
 	for {
@@ -570,12 +595,21 @@ func (m *Manager) tickerLoop() {
 		case <-uiTick.C:
 			ticks++
 			m.mu.Lock()
+			boost := m.settings.BoostSpeed
+			if !boost && ticks%2 != 0 {
+				m.mu.Unlock()
+				continue
+			}
+			dt := 0.4
+			if boost {
+				dt = 0.2
+			}
 			hasActive := false
 			for _, t := range m.tasks {
 				if t.Status == types.StatusDownloading || t.Status == types.StatusSeeding {
 					hasActive = true
 					prev := m.lastBytes[t.ID]
-					inst := float64(t.Downloaded-prev) / 0.5
+					inst := float64(t.Downloaded-prev) / dt
 					if inst < 0 {
 						inst = 0
 					}
@@ -583,14 +617,14 @@ func (m *Manager) tickerLoop() {
 					m.lastBytes[t.ID] = t.Downloaded
 
 					prevUp := m.lastUpBytes[t.ID]
-					instUp := float64(t.Uploaded-prevUp) / 0.5
+					instUp := float64(t.Uploaded-prevUp) / dt
 					if instUp < 0 {
 						instUp = 0
 					}
 					t.UpSpeed = 0.35*instUp + 0.65*t.UpSpeed
 					m.lastUpBytes[t.ID] = t.Uploaded
 
-					if ticks%4 == 0 && m.dirty[t.ID] {
+					if ticks%10 == 0 && m.dirty[t.ID] {
 						_ = m.store.SaveProgress(t)
 						m.dirty[t.ID] = false
 					}
@@ -671,7 +705,7 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 	go func() {
 		var err error
 		if dlCopy.Type == types.TypeHTTP {
-			err = runHTTPDownload(ctx, &dlCopy, segCount, m.downLimiter, HTTPHooks{
+			hooks := HTTPHooks{
 				OnMeta: func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet) {
 					m.mu.Lock()
 					if cur := m.findLocked(dlCopy.ID); cur != nil {
@@ -711,7 +745,12 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 					}
 					m.mu.Unlock()
 				},
-			})
+			}
+			if cfg.BoostSpeed {
+				err = runBoostHTTPDownload(ctx, &dlCopy, m.downLimiter, hooks)
+			} else {
+				err = runHTTPDownload(ctx, &dlCopy, segCount, m.downLimiter, hooks)
+			}
 		} else {
 			err = m.torrents.RunDownload(ctx, &dlCopy, cfg, TorrentHooks{
 				OnMeta: func(infoHash string, totalSize int64, segs []types.Segment, pkts []types.Packet) {

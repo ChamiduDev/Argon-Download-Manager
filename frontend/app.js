@@ -480,6 +480,8 @@
     // In Wails, also sync the native window chrome.
     if (!Backend.isMock && window.runtime) (s.theme === 'dark' ? window.runtime.WindowSetDarkTheme : window.runtime.WindowSetLightTheme)?.();
     renderSpeedSelect(s.downLimit);
+    const sideBoost = $('#sideBoostToggle');
+    if (sideBoost) sideBoost.checked = !!s.boostSpeed;
     const badge = $('#schedBadge');
     badge.textContent = s.autoShutdown ? 'Auto-shutdown armed' : onceShutdown ? 'One-time shutdown armed' : `Day ${s.dayStart || '07:00'} · Night ${s.nightStart || '22:00'}`;
     badge.classList.toggle('on', !!(s.autoShutdown || onceShutdown));
@@ -497,6 +499,7 @@
   }
   $('#btnTheme').onclick = () => run(save({ theme: settings.theme === 'dark' ? 'light' : 'dark' }));
   $('#speedLimit').onchange = e => run(save({ downLimit: Number(e.target.value) }));
+  $('#sideBoostToggle').onchange = e => run(Backend.SetBoostSpeed(e.target.checked));
   $('#btnPauseAll').onclick = () => run(Backend.PauseAll());
   $('#btnResumeAll').onclick = () => run(Backend.ResumeAll());
 
@@ -872,6 +875,12 @@
   Backend.on('downloads:update', onUpdate);
   Backend.on('download:completed', t => toast('Download complete', t.name));
   Backend.on('app:notice', n => toast(n.title, n.message));
+  Backend.on('settings:updated', next => {
+    if (!next) return;
+    settings = next;
+    applySettings(settings);
+    if ($('#dlgSettings').open) fillForm(settings);
+  });
   Backend.on('update:available', info => {
     if (!info || !info.available) return;
     toast(`Update available: ${info.latestVersion}`, info.assetName || 'Click to view release notes and install.', [['Later'], ['Update Now', () => showUpdateModal(info), 'primary']], 12000);
@@ -900,6 +909,8 @@
       sysAccent = await Backend.GetSystemAccentColor().catch(() => '#3b6cf6');
       onceShutdown = !!(await Backend.GetOneTimeShutdown().catch(() => false));
       settings = (await Backend.GetSettings()) || {};
+      const boostOn = await Backend.GetBoostSpeed().catch(() => settings.boostSpeed);
+      settings.boostSpeed = !!boostOn;
       // The header toggle's saved choice wins over the backend default on first load.
       try { settings.theme = localStorage.getItem('fg.theme') || settings.theme || 'dark'; } catch (e) {}
       syncOnceShutdown(onceShutdown);

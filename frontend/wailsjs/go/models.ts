@@ -355,6 +355,7 @@ export namespace types {
 	    clipboard: boolean;
 	    tray: boolean;
 	    launchAtStartup: boolean;
+	    boostSpeed: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -391,6 +392,7 @@ export namespace types {
 	        this.clipboard = source["clipboard"];
 	        this.tray = source["tray"];
 	        this.launchAtStartup = source["launchAtStartup"];
+	        this.boostSpeed = source["boostSpeed"];
 	    }
 	}
 

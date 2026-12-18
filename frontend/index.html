@@ -49,6 +49,10 @@
         <div class="row"><span>Upload</span><b class="num" id="sumUp">0.00 MB/s</b></div>
         <span class="badge" id="schedBadge">Scheduler off</span>
       </div>
+      <label class="switch boost-pill" title="Adaptive segments, buffered I/O, and dynamic work-stealing">
+        <span class="boost-label"><span data-icon="bolt"></span>Boost Speed</span>
+        <input type="checkbox" id="sideBoostToggle"><i></i>
+      </label>
     </div>
   </aside>
 
@@ -198,6 +202,7 @@
             <select name="duplicate"><option value="rename">Rename</option><option value="overwrite">Overwrite</option><option value="ask">Ask</option></select>
           </label>
           <label class="switch"><span>Auto-categorize into subfolders <small>Video, Archives, Programs, …</small></span><input type="checkbox" name="categorize"><i></i></label>
+          <label class="switch"><span>Boost Speed Mode <small>Adaptive segments, buffered I/O &amp; dynamic splitting</small></span><input type="checkbox" name="boostSpeed"><i></i></label>
         </section>
         <section data-pane="bandwidth" hidden>
           <div class="two">

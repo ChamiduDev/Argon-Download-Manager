@@ -38,8 +38,16 @@ export function EmitOneTimeShutdown(arg1) {
   return window['go']['app']['App']['EmitOneTimeShutdown'](arg1);
 }
 
+export function EmitSettingsUpdated(arg1) {
+  return window['go']['app']['App']['EmitSettingsUpdated'](arg1);
+}
+
 export function GetAppVersion() {
   return window['go']['app']['App']['GetAppVersion']();
+}
+
+export function GetBoostSpeed() {
+  return window['go']['app']['App']['GetBoostSpeed']();
 }
 
 export function GetDefaultSettings() {
@@ -148,6 +156,10 @@ export function SaveSettings(arg1) {
 
 export function SelectFolder(arg1) {
   return window['go']['app']['App']['SelectFolder'](arg1);
+}
+
+export function SetBoostSpeed(arg1) {
+  return window['go']['app']['App']['SetBoostSpeed'](arg1);
 }
 
 export function SetExtensionFS(arg1) {
