@@ -227,7 +227,7 @@ func DownloadAndInstallUpdate(ctx context.Context, assetURL string, onProgress f
 
 	lower := strings.ToLower(baseName)
 	if strings.Contains(lower, "installer") || strings.Contains(lower, "setup") {
-		if err := exec.Command(tmpPath).Start(); err != nil {
+		if err := launchInstaller(tmpPath); err != nil {
 			return fmt.Errorf("launch installer: %w", err)
 		}
 		if onQuit != nil {
