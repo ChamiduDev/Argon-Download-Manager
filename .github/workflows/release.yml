@@ -47,10 +47,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           Copy-Item build\bin\*.exe dist-win\
           Copy-Item argon-extension.zip dist-win\
-          Get-ChildItem dist-win\* | ForEach-Object {
+          $lines = Get-ChildItem dist-win\* -File | Where-Object { $_.Name -ne 'win-sha256.txt' } | ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
-          } | Out-File -FilePath dist-win\win-sha256.txt -Encoding ascii
+          }
+          $lines | Out-File -FilePath dist-win\win-sha256.txt -Encoding ascii
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
