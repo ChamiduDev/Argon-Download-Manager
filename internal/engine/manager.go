@@ -263,6 +263,99 @@ func (m *Manager) UpdateSettings(cfg types.Settings) error {
 	return nil
 }
 
+func (m *Manager) findByURLLocked(rawURL string) *types.Download {
+	norm := strings.TrimSpace(rawURL)
+	if norm == "" {
+		return nil
+	}
+	for _, t := range m.tasks {
+		if strings.EqualFold(strings.TrimSpace(t.URL), norm) {
+			return t
+		}
+	}
+	return nil
+}
+
+func (m *Manager) resolveTargetLocked(r types.Request) (name, cat, savePath string) {
+	dir := r.Dir
+	if dir == "" {
+		dir = m.settings.SaveDir
+	}
+	name = r.Name
+	if name == "" && r.TorrentName != "" {
+		name = strings.TrimSuffix(r.TorrentName, filepath.Ext(r.TorrentName))
+	}
+	if name == "" {
+		name = system.NameFromURL(r.URL)
+	}
+	name = system.SanitizeFilename(name)
+	cat = system.CategoryFor(name)
+	savePath = filepath.Join(dir, name)
+	if m.settings.Categorize {
+		savePath = filepath.Join(dir, cat, name)
+	}
+	return name, cat, savePath
+}
+
+func (m *Manager) detectConflictLocked(r types.Request, name, savePath string) (types.DuplicateConflict, bool) {
+	var existing *types.Download
+	var reason string
+	if t := m.findByURLLocked(r.URL); t != nil {
+		existing = t
+		reason = "url"
+	} else if m.hasNameLocked(name) {
+		for _, t := range m.tasks {
+			if strings.EqualFold(t.Name, name) {
+				existing = t
+				break
+			}
+		}
+		reason = "name"
+	} else if _, err := os.Stat(savePath); err == nil {
+		reason = "file"
+	}
+	if reason == "" {
+		return types.DuplicateConflict{}, false
+	}
+
+	targetDir := filepath.Dir(savePath)
+	suggested := system.UniqueName(name, func(cand string) bool {
+		if m.hasNameLocked(cand) {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(targetDir, cand))
+		return err == nil
+	})
+	reqCopy := r
+	reqCopy.Name = name
+	conflict := types.DuplicateConflict{
+		Request:       reqCopy,
+		SuggestedName: suggested,
+		Reason:        reason,
+		ExistingName:  name,
+		ExistingPath:  savePath,
+	}
+	if existing != nil {
+		conflict.ExistingID = existing.ID
+		conflict.ExistingName = existing.Name
+		conflict.ExistingPath = existing.SavePath
+	}
+	return conflict, true
+}
+
+func (m *Manager) CheckConflict(r types.Request) (types.DuplicateConflict, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	name, _, savePath := m.resolveTargetLocked(r)
+	return m.detectConflictLocked(r, name, savePath)
+}
+
+func (m *Manager) HasURL(rawURL string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.findByURLLocked(rawURL) != nil
+}
+
 func (m *Manager) ListDownloads() []types.Download {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -301,29 +394,35 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 			return result, err
 		}
 
-		name := r.Name
-		if name == "" && r.TorrentName != "" {
-			name = strings.TrimSuffix(r.TorrentName, filepath.Ext(r.TorrentName))
-		}
-		if name == "" {
-			name = system.NameFromURL(r.URL)
-		}
-		name = system.SanitizeFilename(name)
+		name, cat, savePath := m.resolveTargetLocked(r)
+		targetDir := filepath.Dir(savePath)
 
-		if m.hasNameLocked(name) {
+		if conflict, hasConflict := m.detectConflictLocked(r, name, savePath); hasConflict {
 			mode := r.OnDuplicate
 			if mode == "" {
 				mode = m.settings.Duplicate
 			}
 			switch mode {
+			case "skip":
+				continue
 			case "ask":
 				r.Name = name
 				result.Duplicates = append(result.Duplicates, r)
+				result.Conflicts = append(result.Conflicts, conflict)
 				continue
 			case "rename":
-				name = system.UniqueName(name, m.hasNameLocked)
-			case "overwrite":
-				m.removeByNameLocked(name)
+				if r.Name == "" || m.hasNameLocked(name) {
+					name = conflict.SuggestedName
+				}
+				cat = system.CategoryFor(name)
+				savePath = filepath.Join(targetDir, name)
+			case "replace", "overwrite":
+				if conflict.ExistingID != "" {
+					m.removeByIDLocked(conflict.ExistingID, true)
+				} else {
+					_ = os.Remove(savePath)
+					_ = os.Remove(savePath + ".fgpart")
+				}
 			}
 		}
 
@@ -343,12 +442,6 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 		}
 		if dlType != types.TypeHTTP {
 			segCount = 8
-		}
-
-		cat := system.CategoryFor(name)
-		savePath := filepath.Join(dir, name)
-		if m.settings.Categorize {
-			savePath = filepath.Join(dir, cat, name)
 		}
 
 		schedMode := r.ScheduleMode
@@ -505,31 +598,42 @@ func (m *Manager) RefreshLink(id, rawURL string) error {
 	return nil
 }
 
-func (m *Manager) RemoveDownload(id string, deleteFiles bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	idx := -1
+func (m *Manager) removeByIDLocked(id string, deleteFiles bool) bool {
 	for i, t := range m.tasks {
 		if t.ID == id {
-			idx = i
-			break
+			m.stopWorkerLocked(t)
+			if deleteFiles {
+				if t.TempPath != "" {
+					_ = os.Remove(t.TempPath)
+				}
+				if t.SavePath != "" {
+					_ = os.Remove(t.SavePath)
+				}
+			}
+			_ = m.store.DeleteDownload(id)
+			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
+			return true
 		}
 	}
-	if idx < 0 {
+	return false
+}
+
+func (m *Manager) RemoveDownload(id string, deleteFiles bool) error {
+	return m.RemoveDownloads([]string{id}, deleteFiles)
+}
+
+func (m *Manager) RemoveDownloads(ids []string, deleteFiles bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := false
+	for _, id := range ids {
+		if m.removeByIDLocked(id, deleteFiles) {
+			removed = true
+		}
+	}
+	if !removed {
 		return nil
 	}
-	t := m.tasks[idx]
-	m.stopWorkerLocked(t)
-	if deleteFiles {
-		if t.TempPath != "" {
-			_ = os.Remove(t.TempPath)
-		}
-		if t.SavePath != "" {
-			_ = os.Remove(t.SavePath)
-		}
-	}
-	_ = m.store.DeleteDownload(id)
-	m.tasks = append(m.tasks[:idx], m.tasks[idx+1:]...)
 	m.persistPrioritiesLocked()
 	m.promoteLocked()
 	m.emitSnapshotLocked()
@@ -946,14 +1050,18 @@ func (m *Manager) onWorkerDone(id string, err error) {
 		t.Error = err.Error()
 		m.stopWorkerLocked(t)
 	} else {
-		if t.Size == 0 && t.Downloaded > 0 {
+		if t.Size <= 0 && t.Downloaded > 0 {
 			t.Size = t.Downloaded
-			if len(t.Segments) == 1 {
+			if len(t.Segments) > 0 {
 				t.Segments[0].Size = float64(t.Downloaded)
+				t.Segments[0].Done = float64(t.Downloaded)
 			}
-			if len(t.Packets) == 1 {
+			if len(t.Packets) > 0 {
 				t.Packets[0].Size = t.Downloaded
+				t.Packets[0].Done = t.Downloaded
+				t.Packets[0].State = types.PacketDone
 			}
+			_ = m.store.ReplaceSegmentsAndPackets(t)
 		}
 		for i := range t.Segments {
 			t.Segments[i].Done = t.Segments[i].Size

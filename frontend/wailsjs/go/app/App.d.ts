@@ -80,6 +80,8 @@ export function RefreshLink(arg1:string,arg2:string):Promise<void>;
 
 export function RemoveDownload(arg1:string,arg2:boolean):Promise<void>;
 
+export function RemoveDownloads(arg1:Array<string>,arg2:boolean):Promise<void>;
+
 export function RestoreWindow():Promise<void>;
 
 export function ResumeAll():Promise<void>;

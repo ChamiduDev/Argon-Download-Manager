@@ -99,11 +99,22 @@ type Request struct {
 	ScheduleMode  string `json:"scheduleMode"`
 	ScheduleAt    int64  `json:"scheduleAt"`
 	ScheduleStop  int64  `json:"scheduleStop"`
+	Force         bool   `json:"force"`
+}
+
+type DuplicateConflict struct {
+	Request       Request `json:"request"`
+	ExistingID    string  `json:"existingId"`
+	ExistingName  string  `json:"existingName"`
+	ExistingPath  string  `json:"existingPath"`
+	SuggestedName string  `json:"suggestedName"`
+	Reason        string  `json:"reason"`
 }
 
 type AddResult struct {
-	Added      int       `json:"added"`
-	Duplicates []Request `json:"duplicates"`
+	Added      int                 `json:"added"`
+	Duplicates []Request           `json:"duplicates"`
+	Conflicts  []DuplicateConflict `json:"conflicts,omitempty"`
 }
 
 type InspectRequest struct {
@@ -162,10 +173,11 @@ type Settings struct {
 	ExtPort         int     `json:"extPort"`
 	Clipboard       bool    `json:"clipboard"`
 	Tray            bool    `json:"tray"`
-	LaunchAtStartup   bool    `json:"launchAtStartup"`
-	BoostSpeed        bool    `json:"boostSpeed"`
-	SyncCookies       bool    `json:"syncCookies"`
-	AutoThrottle      bool    `json:"autoThrottle"`
+	LaunchAtStartup       bool    `json:"launchAtStartup"`
+	BoostSpeed            bool    `json:"boostSpeed"`
+	SyncCookies           bool    `json:"syncCookies"`
+	ConfirmBeforeDownload bool    `json:"confirmBeforeDownload"`
+	AutoThrottle          bool    `json:"autoThrottle"`
 	ThrottleLimitKBps int     `json:"throttleLimitKBps"`
 	DataCapGB         float64 `json:"dataCapGB"`
 }
@@ -229,9 +241,10 @@ func DefaultSettings() Settings {
 		ExtPort:       6800,
 		Clipboard:         true,
 		Tray:              true,
-		BoostSpeed:        false,
-		SyncCookies:       false,
-		AutoThrottle:      false,
+		BoostSpeed:            false,
+		SyncCookies:           false,
+		ConfirmBeforeDownload: false,
+		AutoThrottle:          false,
 		ThrottleLimitKBps: 512,
 		DataCapGB:         0,
 	}

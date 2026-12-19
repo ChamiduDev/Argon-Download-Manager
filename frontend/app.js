@@ -38,7 +38,7 @@
 
   /* ---------- formatting ---------- */
   const bytes = b => {
-    if (!b) return '0 B';
+    if (!Number.isFinite(b) || b <= 0) return '0 B';
     const u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(4, Math.floor(Math.log(b) / Math.log(1024)));
     return (b / 1024 ** i).toFixed(i > 1 ? (i > 2 ? 2 : 1) : 0) + ' ' + u[i];
   };
@@ -57,7 +57,7 @@
     const s = Math.max(1, Math.ceil(smoothed));
     return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
   };
-  const pct = (a, b) => b ? Math.min(100, a / b * 100) : 0;
+  const pct = (a, b) => (!Number.isFinite(a) || !Number.isFinite(b) || b <= 0 || a <= 0) ? 0 : Math.min(100, Math.max(0, a / b * 100));
   const host = t => {
     if (t.type === 'magnet') return 'DHT / trackers';
     try { return new URL(t.url).hostname; } catch (e) { return 'local file'; }
@@ -82,6 +82,8 @@
     ['torrents', 'Torrents', 'magnet', t => t.type !== 'http']
   ];
   let tasks = [], settings = {}, filter = 'all', query = '', sysAccent = null, onceShutdown = false;
+  let selectMode = false;
+  const selectedIds = new Set();
   const cards = new Map();          // id -> { el, refs, ... }
   const history = new Map();        // id -> speed samples
   const totalHistory = Array(120).fill(0);
@@ -104,6 +106,42 @@
     query = e.target.value.trim().toLowerCase();
     render();
   });
+  function syncSelectUI() {
+    document.body.classList.toggle('select-mode', selectMode);
+    $('#btnSelectMode').classList.toggle('active', selectMode);
+    $('#bulkBar').hidden = !selectMode;
+    $('#selCount').textContent = `${selectedIds.size} selected`;
+    $('#btnBulkDelete').disabled = selectedIds.size === 0;
+  }
+  $('#btnSelectMode').onclick = () => {
+    selectMode = !selectMode;
+    if (!selectMode) selectedIds.clear();
+    syncSelectUI();
+    render();
+  };
+  $('#btnSelectAll').onclick = () => {
+    tasks.forEach(t => {
+      const card = cards.get(t.id);
+      if (card && !card.el.hidden) selectedIds.add(t.id);
+    });
+    render();
+  };
+  $('#btnClearSelect').onclick = () => {
+    selectedIds.clear();
+    render();
+  };
+  $('#btnBulkDelete').onclick = async () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    $('#delName').textContent = `Delete ${ids.length} selected download${ids.length === 1 ? '' : 's'}?`;
+    $('#delFiles').checked = false;
+    if (await ask('#dlgDelete') === 'ok') {
+      await run(Backend.RemoveDownloads(ids, $('#delFiles').checked));
+      selectedIds.clear();
+      selectMode = false;
+      syncSelectUI();
+    }
+  };
 
   /* ---------- task cards ---------- */
   function createCard(t) {
@@ -112,6 +150,7 @@
     const ic = { Video: 'video', Archives: 'archive', Programs: 'app', Music: 'music' }[t.category] || 'file';
     el.innerHTML = `
       <div class="task-main" tabindex="0" role="button" aria-expanded="false">
+        <input type="checkbox" class="task-check" aria-label="Select download">
         <div class="ficon" data-cat="${esc(t.category)}">${icon(ic)}</div>
         <div class="tbody">
           <div class="title-row">
@@ -128,7 +167,7 @@
       </div>
       <div class="details"><div></div></div>`;
     const card = { el, open: false, actionsKey: '', refs: {
-      main: $('.task-main', el), status: $('.status', el), bar: $('.bar>i', el), segs: $$('.segments span', el),
+      main: $('.task-main', el), check: $('.task-check', el), fname: $('.fname', el), status: $('.status', el), bar: $('.bar>i', el), segs: $$('.segments span', el),
       actions: $('.actions', el), size: $('[data-r=size]', el), pct: $('[data-r=pct]', el), speed: $('[data-r=speed]', el),
       eta: $('[data-r=eta]', el), sched: $('[data-r=sched]', el), err: $('[data-r=err]', el), details: $('.details>div', el)
     } };
@@ -153,14 +192,16 @@
   }
 
   function patchCard(card, t) {
-    const r = card.refs, p = pct(t.downloaded, t.size), now = Date.now();
+    const r = card.refs, knownSize = Number.isFinite(t.size) && t.size > 0, p = pct(t.downloaded, t.size), now = Date.now();
+    if (r.check) r.check.checked = selectedIds.has(t.id);
     const mode = t.scheduleMode || 'none';
     const isScheduled = t.status === 'queued' && (mode === 'day' || mode === 'night' || t.scheduleAt > now);
     card.el.dataset.status = t.status;
     card.el.dataset.scheduled = isScheduled ? '1' : '';
+    if (r.fname && r.fname.textContent !== t.name) { r.fname.textContent = t.name; r.fname.title = t.name; }
     r.status.textContent = isScheduled ? (mode === 'day' ? 'Day Queue' : mode === 'night' ? 'Night Queue' : 'Scheduled')
       : t.status === 'expired' ? 'Link expired' : t.status[0].toUpperCase() + t.status.slice(1);
-    r.bar.style.width = p + '%';
+    r.bar.style.width = (knownSize ? p : (t.status === 'completed' ? 100 : 0)) + '%';
     const segs = t.segments || [];
     if (r.segs.length !== segs.length) {
       $('.segments', card.el).innerHTML = segs.map(() => '<span><i></i></span>').join('');
@@ -168,11 +209,12 @@
     }
     segs.forEach((g, i) => {
       const s = r.segs[i]; if (!s) return;
-      s.firstChild.style.width = pct(g.done, g.size) + '%';
-      s.classList.toggle('live', t.status === 'downloading' && g.done < g.size && (!t.sequential || segs.findIndex(x => x.done < x.size) === i));
+      const segPct = g.size > 0 ? pct(g.done, g.size) : (t.status === 'completed' ? 100 : 0);
+      s.firstChild.style.width = segPct + '%';
+      s.classList.toggle('live', t.status === 'downloading' && (g.size <= 0 || g.done < g.size) && (!t.sequential || segs.findIndex(x => x.done < x.size) === i));
     });
-    r.size.textContent = `${bytes(t.downloaded)} / ${bytes(t.size)}`;
-    r.pct.textContent = p.toFixed(p > 99.999 ? 0 : 1) + '%';
+    r.size.textContent = knownSize ? `${bytes(t.downloaded)} / ${bytes(t.size)}` : (t.status === 'completed' ? bytes(t.downloaded) : `${bytes(t.downloaded)} / Unknown`);
+    r.pct.textContent = knownSize ? (p.toFixed(p > 99.999 ? 0 : 1) + '%') : (t.status === 'completed' ? '100%' : '');
     r.speed.textContent = t.status === 'downloading' ? '↓ ' + mbs(t.speed) : t.status === 'seeding' ? '↑ ' + mbs(t.upSpeed) : '';
     r.eta.textContent = t.status === 'downloading' ? 'ETA ' + eta(t) : '';
     const schedParts = [];
@@ -253,7 +295,10 @@
       schedRow.hidden = schedVal.hidden = !schedParts.length;
       schedVal.textContent = schedParts.join(' · ');
     }
-    $$('.seg-cell span:last-child', d).forEach((n, i) => n.textContent = pct(t.segments[i].done, t.segments[i].size).toFixed(0) + '%');
+    $$('.seg-cell span:last-child', d).forEach((n, i) => {
+      const seg = t.segments[i];
+      n.textContent = seg.size > 0 ? (pct(seg.done, seg.size).toFixed(0) + '%') : (t.status === 'completed' ? '100%' : bytes(seg.done));
+    });
     if (pkts.length) {
       let doneCount = 0, activeCount = 0;
       const cells = $$('.pkt-cell', d), rows = $$('[data-pkt-row]', d);
@@ -294,7 +339,7 @@
     const ids = new Set(tasks.map(t => t.id));
     cards.forEach((c, id) => {
       if (ids.has(id)) return;
-      cards.delete(id); history.delete(id); etaHistory.delete(id);
+      cards.delete(id); history.delete(id); etaHistory.delete(id); selectedIds.delete(id);
       c.el.classList.add('leaving'); setTimeout(() => c.el.remove(), 200);
     });
     const test = FILTERS.find(f => f[0] === filter)[3];
@@ -329,6 +374,7 @@
     $('#sumActive').textContent = tasks.filter(t => t.status === 'downloading').length;
     $('#sumDown').textContent = $('#topSpeed').textContent = mbs(down);
     $('#sumUp').textContent = mbs(tasks.reduce((s, t) => s + t.upSpeed, 0));
+    syncSelectUI();
   }
 
   function onUpdate(next) {
@@ -392,6 +438,11 @@
   $('#list').addEventListener('click', async e => {
     const el = e.target.closest('.task'); if (!el) return;
     const id = el.dataset.id, t = tasks.find(x => x.id === id); if (!t) return;
+    if (e.target.classList.contains('task-check')) {
+      if (e.target.checked) selectedIds.add(id); else selectedIds.delete(id);
+      syncSelectUI();
+      return;
+    }
     const pktCell = e.target.closest('[data-pkt]');
     if (pktCell) {
       const row = $(`[data-pkt-row="${pktCell.dataset.pkt}"]`, el);
@@ -859,10 +910,14 @@
       const res = await Backend.AddDownloads(requests);
       $('#dlgNew').close();
       let added = res.added;
-      for (const dup of res.duplicates || []) {
-        $('#dupName').textContent = dup.name;
-        const choice = await ask('#dlgDup');
-        if (choice === 'rename' || choice === 'overwrite') added += (await Backend.AddDownloads([{ ...dup, onDuplicate: choice }])).added;
+      if (res.conflicts && res.conflicts.length) {
+        for (const c of res.conflicts) added += await resolveDuplicateConflict(c);
+      } else {
+        for (const dup of res.duplicates || []) {
+          $('#dupName').textContent = dup.name;
+          const choice = await ask('#dlgDup');
+          if (choice === 'rename' || choice === 'overwrite') added += (await Backend.AddDownloads([{ ...dup, onDuplicate: choice }])).added;
+        }
       }
       if (added) toast('Added to queue', added === 1 ? '1 download added.' : added + ' downloads added.');
     } catch (err) { showError(String(err)); }
@@ -944,6 +999,50 @@
     const p = total > 0 ? Math.min(100, downloaded / total * 100) : 0;
     $('#updateProgBar').style.width = p + '%';
     $('#updateProgText').textContent = total > 0 ? `${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)` : bytes(downloaded);
+  });
+  $('#btnConfirmBrowse').onclick = async () => {
+    const dir = await Backend.SelectFolder($('#confirmDir').value);
+    if (dir) $('#confirmDir').value = dir;
+  };
+  let confirmQueue = Promise.resolve();
+  async function resolveDuplicateConflict(conflict) {
+    if (!conflict || !conflict.request) return 0;
+    const why = conflict.reason === 'url'
+      ? `This URL already exists in Argon as "${conflict.existingName}".`
+      : `A file named "${conflict.existingName}" already exists.`;
+    $('#conflictSummary').textContent = `${why} Choose Rename to keep both or Replace to overwrite.`;
+    $('#conflictName').value = conflict.suggestedName || conflict.existingName || '';
+    const choice = await ask('#dlgDuplicateConflict');
+    if (choice === 'rename') {
+      const customName = $('#conflictName').value.trim().replace(/[\\/]/g, '_') || conflict.suggestedName;
+      const res = await Backend.AddDownloads([{ ...conflict.request, name: customName, onDuplicate: 'rename' }]);
+      return res.added || 0;
+    }
+    if (choice === 'replace') {
+      const res = await Backend.AddDownloads([{ ...conflict.request, onDuplicate: 'replace' }]);
+      return res.added || 0;
+    }
+    return 0;
+  }
+  Backend.on('download:conflict', conflict => {
+    confirmQueue = confirmQueue.then(() => run(resolveDuplicateConflict(conflict)));
+  });
+  Backend.on('download:confirm', req => {
+    if (!req || !req.url) return;
+    confirmQueue = confirmQueue.then(async () => {
+      $('#confirmUrl').value = req.url;
+      $('#confirmName').value = req.name || '';
+      $('#confirmDir').value = req.dir || settings.saveDir || '';
+      const choice = await ask('#dlgConfirmDownload');
+      if (choice === 'ok') {
+        const finalReq = {
+          ...req,
+          name: $('#confirmName').value.trim().replace(/[\\/]/g, '_'),
+          dir: $('#confirmDir').value.trim() || settings.saveDir
+        };
+        await run(Backend.AddDownloads([finalReq]));
+      }
+    });
   });
   Backend.on('app:close-request', async () => {
     if ($('#dlgClose').open) return;
