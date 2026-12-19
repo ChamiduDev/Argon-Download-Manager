@@ -12,6 +12,8 @@ jobs:
   build-windows:
     name: Build Windows (NSIS + Extension)
     runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
