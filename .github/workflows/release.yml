@@ -87,12 +87,54 @@ jobs:
       - name: Build Linux binary
         run: wails build -platform linux/amd64 -tags webkit2_41
 
-      - name: Package Linux binary & checksums
+      - name: Package Linux binary (.tar.gz + .deb) & checksums
         run: |
           mkdir -p dist-linux
           chmod +x build/bin/argon-download-manager
           tar -czf dist-linux/argon-linux-amd64.tar.gz -C build/bin argon-download-manager
-          (cd dist-linux && sha256sum argon-linux-amd64.tar.gz > linux-sha256.txt)
+
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ]; then VERSION="1.5.0"; fi
+
+          mkdir -p deb-pkg/DEBIAN
+          mkdir -p deb-pkg/usr/local/bin
+          mkdir -p deb-pkg/usr/share/applications
+          mkdir -p deb-pkg/usr/share/icons/hicolor/256x256/apps
+
+          cp build/bin/argon-download-manager deb-pkg/usr/local/bin/argon-download-manager
+          chmod 755 deb-pkg/usr/local/bin/argon-download-manager
+
+          if [ -f build/appicon.png ]; then
+            cp build/appicon.png deb-pkg/usr/share/icons/hicolor/256x256/apps/argon-download-manager.png
+            chmod 644 deb-pkg/usr/share/icons/hicolor/256x256/apps/argon-download-manager.png
+          fi
+
+          cat <<EOF > deb-pkg/usr/share/applications/argon-download-manager.desktop
+          [Desktop Entry]
+          Name=Argon Download Manager
+          Comment=Fast multi-segment HTTP and BitTorrent download manager
+          Exec=/usr/local/bin/argon-download-manager
+          Icon=argon-download-manager
+          Terminal=false
+          Type=Application
+          Categories=Network;FileTransfer;
+          EOF
+          chmod 644 deb-pkg/usr/share/applications/argon-download-manager.desktop
+
+          cat <<EOF > deb-pkg/DEBIAN/control
+          Package: argon-download-manager
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Argon <https://github.com/ChamiduDev/Argon-Download-Manager>
+          Depends: libgtk-3-0, libwebkit2gtk-4.1-0
+          Description: Fast multi-segment HTTP and BitTorrent download manager
+          EOF
+          chmod 644 deb-pkg/DEBIAN/control
+
+          dpkg-deb --build --root-owner-group deb-pkg "dist-linux/argon-download-manager_${VERSION}_amd64.deb"
+          (cd dist-linux && sha256sum argon-linux-amd64.tar.gz "argon-download-manager_${VERSION}_amd64.deb" > linux-sha256.txt)
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
