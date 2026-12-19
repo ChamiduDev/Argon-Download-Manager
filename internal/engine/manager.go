@@ -45,6 +45,7 @@ type Manager struct {
 	lastCapWarnPct   int
 	tasks            []*types.Download
 	cancels     map[string]context.CancelFunc
+	workerDone  map[string]chan struct{}
 	lastBytes   map[string]int64
 	lastUpBytes map[string]int64
 	dirty       map[string]bool
@@ -74,6 +75,7 @@ func NewManager(ctx context.Context, store *storage.Store, cfg types.Settings, e
 		settings:    cfg,
 		tasks:       ptrs,
 		cancels:     make(map[string]context.CancelFunc),
+		workerDone:  make(map[string]chan struct{}),
 		lastBytes:   make(map[string]int64),
 		lastUpBytes: make(map[string]int64),
 		dirty:       make(map[string]bool),
@@ -97,7 +99,7 @@ func (m *Manager) Close() {
 		delete(m.cancels, id)
 	}
 	for _, t := range m.tasks {
-		if t.Status == types.StatusDownloading {
+		if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting {
 			t.Status = types.StatusPaused
 			t.Speed = 0
 			t.UpSpeed = 0
@@ -418,7 +420,9 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 				savePath = filepath.Join(targetDir, name)
 			case "replace", "overwrite":
 				if conflict.ExistingID != "" {
-					m.removeByIDLocked(conflict.ExistingID, true)
+					if _, delErr := m.removeByIDLocked(conflict.ExistingID, true); delErr != nil {
+						return result, delErr
+					}
 				} else {
 					_ = os.Remove(savePath)
 					_ = os.Remove(savePath + ".fgpart")
@@ -535,7 +539,7 @@ func (m *Manager) PauseAll() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, t := range m.tasks {
-		if t.Status == types.StatusDownloading || t.Status == types.StatusQueued {
+		if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting || t.Status == types.StatusQueued {
 			t.Status = types.StatusPaused
 			m.stopWorkerLocked(t)
 			_ = m.store.SaveProgress(t)
@@ -598,24 +602,41 @@ func (m *Manager) RefreshLink(id, rawURL string) error {
 	return nil
 }
 
-func (m *Manager) removeByIDLocked(id string, deleteFiles bool) bool {
+func (m *Manager) removeByIDLocked(id string, deleteFiles bool) (bool, error) {
 	for i, t := range m.tasks {
 		if t.ID == id {
+			doneCh := m.workerDone[id]
+			tempPath, savePath := t.TempPath, t.SavePath
 			m.stopWorkerLocked(t)
-			if deleteFiles {
-				if t.TempPath != "" {
-					_ = os.Remove(t.TempPath)
-				}
-				if t.SavePath != "" {
-					_ = os.Remove(t.SavePath)
-				}
-			}
 			_ = m.store.DeleteDownload(id)
 			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
-			return true
+
+			if doneCh != nil {
+				m.mu.Unlock()
+				select {
+				case <-doneCh:
+				case <-time.After(2 * time.Second):
+				}
+				m.mu.Lock()
+			}
+
+			var delErr error
+			if deleteFiles {
+				if tempPath != "" {
+					if err := os.Remove(tempPath); err != nil && !os.IsNotExist(err) {
+						delErr = err
+					}
+				}
+				if savePath != "" {
+					if err := os.Remove(savePath); err != nil && !os.IsNotExist(err) && delErr == nil {
+						delErr = err
+					}
+				}
+			}
+			return true, delErr
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (m *Manager) RemoveDownload(id string, deleteFiles bool) error {
@@ -626,18 +647,23 @@ func (m *Manager) RemoveDownloads(ids []string, deleteFiles bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	removed := false
+	var firstErr error
 	for _, id := range ids {
-		if m.removeByIDLocked(id, deleteFiles) {
+		ok, err := m.removeByIDLocked(id, deleteFiles)
+		if ok {
 			removed = true
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	if !removed {
-		return nil
+		return firstErr
 	}
 	m.persistPrioritiesLocked()
 	m.promoteLocked()
 	m.emitSnapshotLocked()
-	return nil
+	return firstErr
 }
 
 func (m *Manager) PrioritizeDownload(id, direction string) error {
@@ -794,8 +820,12 @@ func (m *Manager) tickerLoop() {
 			}
 			hasActive := false
 			for _, t := range m.tasks {
-				if t.Status == types.StatusDownloading || t.Status == types.StatusSeeding {
+				if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting || t.Status == types.StatusSeeding {
 					hasActive = true
+					if t.Status == types.StatusReconnecting {
+						t.Speed = 0
+						continue
+					}
 					prev := m.lastBytes[t.ID]
 					deltaDown := t.Downloaded - prev
 					if deltaDown < 0 {
@@ -878,7 +908,7 @@ func (m *Manager) promoteLocked() bool {
 	changed := false
 	running := 0
 	for _, t := range m.tasks {
-		if t.Status == types.StatusDownloading {
+		if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting {
 			running++
 		}
 	}
@@ -917,7 +947,9 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 		return
 	}
 	ctx, cancel := context.WithCancel(m.rootCtx)
+	doneCh := make(chan struct{})
 	m.cancels[t.ID] = cancel
+	m.workerDone[t.ID] = doneCh
 	m.lastBytes[t.ID] = t.Downloaded
 	m.lastUpBytes[t.ID] = t.Uploaded
 
@@ -934,6 +966,14 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 	cfg := m.settings
 
 	go func() {
+		defer func() {
+			m.mu.Lock()
+			if m.workerDone[dlCopy.ID] == doneCh {
+				delete(m.workerDone, dlCopy.ID)
+			}
+			m.mu.Unlock()
+			close(doneCh)
+		}()
 		var err error
 		if dlCopy.Type == types.TypeHTTP {
 			hooks := HTTPHooks{
@@ -973,10 +1013,25 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 				OnProgress: func(segIdx int, delta int64) {
 					m.mu.Lock()
 					if cur := m.findLocked(dlCopy.ID); cur != nil && segIdx < len(cur.Segments) {
+						if cur.Status == types.StatusReconnecting {
+							cur.Status = types.StatusDownloading
+							cur.Error = ""
+						}
 						cur.Segments[segIdx].Done += float64(delta)
 						cur.Downloaded += delta
 						SyncSegmentPackets(cur.Packets, segIdx, int64(cur.Segments[segIdx].Done), true)
 						m.dirty[cur.ID] = true
+					}
+					m.mu.Unlock()
+				},
+				OnReconnect: func(attempt int, reason string) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						cur.Status = types.StatusReconnecting
+						cur.Speed = 0
+						cur.Error = fmt.Sprintf("Reconnecting (%d): %s", attempt, reason)
+						_ = m.store.SaveProgress(cur)
+						m.emitSnapshotLocked()
 					}
 					m.mu.Unlock()
 				},
@@ -1042,8 +1097,11 @@ func (m *Manager) onWorkerDone(id string, err error) {
 	var completed *types.Download
 	if err != nil {
 		var exp *LinkExpiredError
+		var pauseErr *TransientPauseError
 		if errors.As(err, &exp) {
 			t.Status = types.StatusExpired
+		} else if errors.As(err, &pauseErr) {
+			t.Status = types.StatusPaused
 		} else {
 			t.Status = types.StatusFailed
 		}

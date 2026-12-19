@@ -76,7 +76,7 @@
   /* ---------- state ---------- */
   const FILTERS = [
     ['all', 'All', 'list', () => true],
-    ['downloading', 'Downloading', 'down', t => t.status === 'downloading' || t.status === 'queued'],
+    ['downloading', 'Downloading', 'down', t => t.status === 'downloading' || t.status === 'reconnecting' || t.status === 'queued'],
     ['paused', 'Paused', 'pause', t => t.status === 'paused'],
     ['completed', 'Completed', 'check', t => t.status === 'completed' || t.status === 'seeding'],
     ['torrents', 'Torrents', 'magnet', t => t.type !== 'http']
@@ -180,7 +180,7 @@
   function actionButtons(t) {
     const b = (act, ic, label, cls = '') => `<button class="icon-btn ${cls}" data-act="${act}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
     let h = b('up', 'arrowUp', 'Move up') + b('down', 'arrowDown', 'Move down');
-    if (['downloading', 'queued'].includes(t.status)) h += b('pause', 'pause', 'Pause');
+    if (['downloading', 'reconnecting', 'queued'].includes(t.status)) h += b('pause', 'pause', 'Pause');
     if (t.status === 'seeding') h += b('pause', 'pause', 'Stop seeding');
     if (t.status === 'paused') h += b('resume', 'play', 'Resume');
     if (t.status === 'failed') h += b('retry', 'retry', 'Retry');
@@ -200,6 +200,7 @@
     card.el.dataset.scheduled = isScheduled ? '1' : '';
     if (r.fname && r.fname.textContent !== t.name) { r.fname.textContent = t.name; r.fname.title = t.name; }
     r.status.textContent = isScheduled ? (mode === 'day' ? 'Day Queue' : mode === 'night' ? 'Night Queue' : 'Scheduled')
+      : t.status === 'reconnecting' ? 'Reconnecting…'
       : t.status === 'expired' ? 'Link expired' : t.status[0].toUpperCase() + t.status.slice(1);
     r.bar.style.width = (knownSize ? p : (t.status === 'completed' ? 100 : 0)) + '%';
     const segs = t.segments || [];
@@ -498,7 +499,10 @@
     d.addEventListener('close', () => resolve(d.returnValue), { once: true });
     d.showModal();
   });
-  $$('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+  $$('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close(b.value || 'cancel')));
+  $('#conflictName').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#dlgDuplicateConflict').close('rename'); }
+  });
 
   function toast(title, message, actions = [], ms = 4500) {
     const box = $('#toasts'), el = document.createElement('div');
@@ -562,7 +566,7 @@
   $('#sideBoostToggle').onchange = e => run(Backend.SetBoostSpeed(e.target.checked));
   $('#btnThrottleOverride').onclick = () => run(Backend.OverrideAutoThrottle());
 
-  let bwRange = '30d';
+  let bwRange = '30d', bwDays = [];
   async function loadAnalytics() {
     try {
       const st = await Backend.GetBandwidthStats(bwRange);
@@ -574,22 +578,64 @@
         ? `${bytes(st.monthDown)} / ${st.dataCapGB} GB (${st.capPct.toFixed(0)}%)`
         : 'Unlimited';
 
-      const days = st.days || [];
+      const days = bwDays = st.days || [];
       const svg = $('#bwChart');
-      const w = 640, h = 180, padB = 20, chartH = h - padB - 10;
+      const w = 640, h = 190, padL = 12, padR = 12, padT = 14, padB = 22, chartH = h - padT - padB;
       const max = Math.max(...days.map(d => d.downloaded), 1);
-      const barW = days.length ? Math.max(2, (w - 20) / days.length - 2) : 8;
-      svg.innerHTML = days.map((d, i) => {
-        const x = 10 + i * ((w - 20) / days.length);
+      $('#bwPeakLabel').textContent = `Peak: ${bytes(max > 1 ? max : 0)}/day`;
+      $('#bwHoverReadout').textContent = 'Hover chart to inspect daily usage';
+
+      const gridYs = [0.25, 0.5, 0.75, 1].map(f => (padT + chartH * (1 - f)).toFixed(1));
+      const grid = gridYs.map(y => `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`).join('');
+
+      const n = days.length || 1;
+      const step = (w - padL - padR) / n;
+      const barW = Math.max(2, step - 2);
+      const pts = days.map((d, i) => {
+        const cx = padL + i * step + barW / 2;
+        const cy = padT + chartH - (d.downloaded / max) * chartH;
+        return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+      }).join(' ');
+      const areaPts = days.length
+        ? `${(padL + barW / 2).toFixed(1)},${padT + chartH} ${pts} ${(padL + (n - 1) * step + barW / 2).toFixed(1)},${padT + chartH}`
+        : '';
+
+      const bars = days.map((d, i) => {
+        const x = padL + i * step;
         const bh = Math.max(d.downloaded > 0 ? 2 : 0, (d.downloaded / max) * chartH);
         const bsh = Math.max(d.boostBytes > 0 ? 2 : 0, (d.boostBytes / max) * chartH);
-        return `<g><title>${esc(d.date)}: ↓ ${bytes(d.downloaded)} (Boost ${bytes(d.boostBytes)}) · ↑ ${bytes(d.uploaded)}</title>`
-          + `<rect x="${x.toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="var(--accent)" opacity="0.85"/>`
-          + (bsh > 0 ? `<rect x="${x.toFixed(1)}" y="${(h - padB - bsh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bsh.toFixed(1)}" rx="2" fill="var(--violet)"/>` : '')
-          + `</g>`;
+        return `<rect x="${x.toFixed(1)}" y="${(padT + chartH - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="url(#bwGrad)"/>`
+          + (bsh > 0 ? `<rect x="${x.toFixed(1)}" y="${(padT + chartH - bsh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bsh.toFixed(1)}" rx="2" fill="var(--violet)" opacity="0.9"/>` : '');
       }).join('');
+
+      const firstLbl = days.length ? days[0].date.slice(5) : '';
+      const lastLbl = days.length ? days[days.length - 1].date.slice(5) : '';
+      svg.innerHTML = `<defs><linearGradient id="bwGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.95"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.35"/></linearGradient><linearGradient id="bwArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.18"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>`
+        + grid
+        + (areaPts ? `<polygon points="${areaPts}" fill="url(#bwArea)"/>` : '')
+        + bars
+        + `<text x="${padL}" y="${h - 6}" fill="var(--muted)" font-size="10">${esc(firstLbl)}</text>`
+        + `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(lastLbl)}</text>`
+        + `<line id="bwCrosshair" x1="0" y1="${padT}" x2="0" y2="${padT + chartH}" stroke="var(--text)" stroke-opacity="0.45" stroke-dasharray="2 2" visibility="hidden"/>`;
     } catch (err) { toast('Analytics error', String(err)); }
   }
+  $('#bwChart').addEventListener('mousemove', e => {
+    if (!bwDays.length) return;
+    const svg = $('#bwChart'), rect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * 640;
+    const padL = 12, padR = 12, step = (640 - padL - padR) / bwDays.length;
+    const idx = Math.max(0, Math.min(bwDays.length - 1, Math.floor((relX - padL) / step)));
+    const d = bwDays[idx];
+    const cx = padL + idx * step + Math.max(2, step - 2) / 2;
+    const ch = $('#bwCrosshair');
+    if (ch) { ch.setAttribute('x1', cx.toFixed(1)); ch.setAttribute('x2', cx.toFixed(1)); ch.setAttribute('visibility', 'visible'); }
+    $('#bwHoverReadout').textContent = `${d.date}: ↓ ${bytes(d.downloaded)} (Boost ${bytes(d.boostBytes)}) · ↑ ${bytes(d.uploaded)}`;
+  });
+  $('#bwChart').addEventListener('mouseleave', () => {
+    const ch = $('#bwCrosshair');
+    if (ch) ch.setAttribute('visibility', 'hidden');
+    $('#bwHoverReadout').textContent = 'Hover chart to inspect daily usage';
+  });
   $('#btnAnalytics').onclick = () => { $('#dlgAnalytics').showModal(); loadAnalytics(); };
   $$('[data-bwrange]').forEach(b => b.onclick = () => {
     bwRange = b.dataset.bwrange;
@@ -911,7 +957,11 @@
       $('#dlgNew').close();
       let added = res.added;
       if (res.conflicts && res.conflicts.length) {
-        for (const c of res.conflicts) added += await resolveDuplicateConflict(c);
+        for (const c of res.conflicts) {
+          await new Promise(resolve => {
+            confirmQueue = confirmQueue.then(() => resolveDuplicateConflict(c)).then(n => { added += n; resolve(); });
+          });
+        }
       } else {
         for (const dup of res.duplicates || []) {
           $('#dupName').textContent = dup.name;

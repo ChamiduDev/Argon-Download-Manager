@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flashget-go/internal/system"
@@ -26,6 +28,59 @@ func (e *LinkExpiredError) Error() string {
 	return fmt.Sprintf("HTTP %d: link expired", e.Code)
 }
 
+type TransientPauseError struct {
+	Reason string
+}
+
+func (e *TransientPauseError) Error() string {
+	return e.Reason
+}
+
+var (
+	segmentStallTimeout = 20 * time.Second
+	errSegmentStalled   = errors.New("connection stalled (no data received)")
+	reconnectBackoffs   = []time.Duration{
+		0,
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		15 * time.Second,
+		30 * time.Second,
+	}
+)
+
+type httpStatusError struct {
+	Code   int
+	Status string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.Code, e.Status)
+}
+
+func isTransientDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errSegmentStalled) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var stErr *httpStatusError
+	if errors.As(err, &stErr) {
+		return stErr.Code == http.StatusTooManyRequests || stErr.Code == http.StatusServiceUnavailable || stErr.Code == http.StatusGatewayTimeout || stErr.Code == http.StatusBadGateway
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "i/o timeout") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "eof")
+}
+
 type HTTPProbe struct {
 	Size            int64
 	AcceptRanges    bool
@@ -36,8 +91,9 @@ type HTTPProbe struct {
 }
 
 type HTTPHooks struct {
-	OnMeta     func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet)
-	OnProgress func(segIdx int, delta int64)
+	OnMeta      func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet)
+	OnProgress  func(segIdx int, delta int64)
+	OnReconnect func(attempt int, reason string)
 }
 
 var httpClient = &http.Client{
@@ -46,6 +102,7 @@ var httpClient = &http.Client{
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true,
 	},
 }
 
@@ -230,6 +287,24 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 	pkts := d.Packets
 	canResume := len(segs) > 0 && d.Size == probe.Size && probe.Size > 0 && probe.AcceptRanges &&
 		(d.ETag == "" || probe.ETag == "" || d.ETag == probe.ETag)
+	if canResume {
+		// Verify partial file bounds on disk before resuming so we never skip unwritten bytes.
+		if info, stErr := os.Stat(tempPath); stErr != nil {
+			canResume = false
+		} else {
+			diskSize := info.Size()
+			for i := range segs {
+				maxDone := diskSize - segs[i].Offset
+				if maxDone < 0 {
+					maxDone = 0
+				}
+				if int64(segs[i].Done) > maxDone {
+					segs[i].Done = float64(maxDone)
+					SyncSegmentPackets(pkts, i, maxDone, false)
+				}
+			}
+		}
+	}
 	if !canResume {
 		n := segCount
 		if !probe.AcceptRanges || probe.Size <= 0 {
@@ -273,6 +348,7 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 	segCtx, cancelSegs := context.WithCancel(ctx)
 	defer cancelSegs()
 
+	useRange := probe.AcceptRanges && probe.Size > 0
 	for i := range segs {
 		seg := segs[i]
 		segSize := int64(seg.Size)
@@ -283,9 +359,12 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 		wg.Add(1)
 		go func(idx int, offset, size, done int64) {
 			defer wg.Done()
-			var lastErr error
-			backoffs := []time.Duration{0, 1 * time.Second, 3 * time.Second, 9 * time.Second}
-			for attempt, wait := range backoffs {
+			maxAttempts := len(reconnectBackoffs)
+			if !useRange {
+				maxAttempts = 3 // initial + up to 2 full-restart retries when Range is unsupported
+			}
+			for attempt := 0; attempt < maxAttempts; attempt++ {
+				wait := reconnectBackoffs[attempt]
 				if wait > 0 {
 					select {
 					case <-segCtx.Done():
@@ -293,8 +372,13 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 					case <-time.After(wait):
 					}
 				}
-				written, err := downloadSegmentAttempt(segCtx, d, f, idx, offset, size, done, probe.AcceptRanges && probe.Size > 0, limiter, hooks.OnProgress)
-				done += written
+				written, err := downloadSegmentAttempt(segCtx, d, f, idx, offset, size, done, useRange, limiter, hooks.OnProgress)
+				if useRange {
+					done += written
+				} else if err != nil {
+					// Full restart when server doesn't support Range.
+					done = 0
+				}
 				if err == nil {
 					return
 				}
@@ -307,11 +391,18 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 					cancelSegs()
 					return
 				}
-				lastErr = err
-				if attempt == len(backoffs)-1 {
-					setErr(lastErr)
+				if !isTransientDisconnect(err) {
+					setErr(err)
 					cancelSegs()
 					return
+				}
+				if attempt == maxAttempts-1 {
+					setErr(&TransientPauseError{Reason: fmt.Sprintf("Disconnected (%v)", err)})
+					cancelSegs()
+					return
+				}
+				if hooks.OnReconnect != nil {
+					hooks.OnReconnect(attempt+1, err.Error())
 				}
 			}
 		}(i, seg.Offset, segSize, segDone)
@@ -345,7 +436,17 @@ func downloadSegmentAttempt(
 	limiter *RateLimiter,
 	onProgress func(segIdx int, delta int64),
 ) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
+
+	var stalled atomic.Bool
+	watchdog := time.AfterFunc(segmentStallTimeout, func() {
+		stalled.Store(true)
+		cancelAttempt()
+	})
+	defer watchdog.Stop()
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, d.URL, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -362,6 +463,9 @@ func downloadSegmentAttempt(
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if stalled.Load() {
+			return 0, errSegmentStalled
+		}
 		return 0, err
 	}
 	defer resp.Body.Close()
@@ -370,7 +474,10 @@ func downloadSegmentAttempt(
 		return 0, &LinkExpiredError{Code: resp.StatusCode}
 	}
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
+		return 0, &httpStatusError{Code: resp.StatusCode, Status: resp.Status}
+	}
+	if useRange && writePos > 0 && resp.StatusCode == http.StatusOK {
+		return 0, fmt.Errorf("server ignored Range header (HTTP 200)")
 	}
 
 	buf := make([]byte, 32*1024)
@@ -378,8 +485,12 @@ func downloadSegmentAttempt(
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			watchdog.Reset(segmentStallTimeout)
 			if limiter != nil {
-				if err := limiter.WaitN(ctx, n); err != nil {
+				if err := limiter.WaitN(attemptCtx, n); err != nil {
+					if stalled.Load() {
+						return totalWritten, errSegmentStalled
+					}
 					return totalWritten, err
 				}
 			}
@@ -393,6 +504,9 @@ func downloadSegmentAttempt(
 			}
 		}
 		if readErr != nil {
+			if stalled.Load() {
+				return totalWritten, errSegmentStalled
+			}
 			if readErr == io.EOF {
 				return totalWritten, nil
 			}

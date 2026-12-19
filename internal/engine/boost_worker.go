@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flashget-go/internal/types"
@@ -230,14 +231,51 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 					return
 				}
 
-				err := downloadBoostChunk(boostCtx, d, f, pool, chunk, probe.Size, logicalSegs, limiter, hooks.OnProgress, &writeBuf, readBuf)
-				if err != nil {
-					pool.release(chunk)
+				var chunkDone bool
+				for attempt := 0; attempt < len(reconnectBackoffs); attempt++ {
+					wait := reconnectBackoffs[attempt]
+					if wait > 0 {
+						select {
+						case <-boostCtx.Done():
+							pool.release(chunk)
+							return
+						case <-time.After(wait):
+						}
+					}
+
+					err := downloadBoostChunk(boostCtx, d, f, pool, chunk, probe.Size, logicalSegs, limiter, hooks.OnProgress, &writeBuf, readBuf)
+					if err == nil {
+						chunkDone = true
+						break
+					}
 					if errors.Is(err, context.Canceled) {
+						pool.release(chunk)
 						return
 					}
-					setErr(err)
-					cancelBoost()
+					var expErr *LinkExpiredError
+					if errors.As(err, &expErr) || errors.Is(err, errBoostFallback) {
+						pool.release(chunk)
+						setErr(err)
+						cancelBoost()
+						return
+					}
+					if !isTransientDisconnect(err) {
+						pool.release(chunk)
+						setErr(err)
+						cancelBoost()
+						return
+					}
+					if attempt == len(reconnectBackoffs)-1 {
+						pool.release(chunk)
+						setErr(&TransientPauseError{Reason: fmt.Sprintf("Disconnected (%v)", err)})
+						cancelBoost()
+						return
+					}
+					if hooks.OnReconnect != nil {
+						hooks.OnReconnect(attempt+1, err.Error())
+					}
+				}
+				if !chunkDone {
 					return
 				}
 			}
@@ -255,29 +293,37 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 			return ctx.Err()
 		case <-time.After(750 * time.Millisecond):
 		}
-		// Sync partial progress into d.Segments so runHTTPDownload resumes without re-downloading.
+		// Sync partial progress into d.Segments via [start, end) range intersection so runHTTPDownload resumes cleanly.
 		d.Size = probe.Size
 		d.ETag = probe.ETag
 		d.LastModified = probe.LastModified
 		for i := range segs {
-			segEnd := segs[i].Offset + int64(segs[i].Size)
+			segStart := segs[i].Offset
+			segSize := int64(segs[i].Size)
+			segEnd := segStart + segSize
 			var doneBytes int64
 			for _, c := range pool.chunks {
-				if c.start >= segs[i].Offset && c.start < segEnd {
-					cEnd := c.end + 1
-					if cEnd > segEnd {
-						cEnd = segEnd
-					}
-					cCur := c.cursor
-					if cCur > cEnd {
-						cCur = cEnd
-					}
-					if cCur > c.start {
-						doneBytes += cCur - c.start
-					}
+				cCur := c.cursor
+				if cCur > c.end+1 {
+					cCur = c.end + 1
+				}
+				lo := c.start
+				if segStart > lo {
+					lo = segStart
+				}
+				hi := cCur
+				if segEnd < hi {
+					hi = segEnd
+				}
+				if hi > lo {
+					doneBytes += hi - lo
 				}
 			}
+			if doneBytes > segSize {
+				doneBytes = segSize
+			}
 			segs[i].Done = float64(doneBytes)
+			SyncSegmentPackets(pkts, i, doneBytes, false)
 		}
 		d.Segments = segs
 		d.Packets = pkts
@@ -310,7 +356,17 @@ func downloadBoostChunk(
 	writeBuf *[]byte,
 	readBuf []byte,
 ) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
+
+	var stalled atomic.Bool
+	watchdog := time.AfterFunc(segmentStallTimeout, func() {
+		stalled.Store(true)
+		cancelAttempt()
+	})
+	defer watchdog.Stop()
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, d.URL, nil)
 	if err != nil {
 		return err
 	}
@@ -332,6 +388,9 @@ func downloadBoostChunk(
 
 	resp, err := boostHTTPClient.Do(req)
 	if err != nil {
+		if stalled.Load() {
+			return errSegmentStalled
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -343,7 +402,10 @@ func downloadBoostChunk(
 		return errBoostFallback
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
+		return &httpStatusError{Code: resp.StatusCode, Status: resp.Status}
+	}
+	if startPos > 0 && resp.StatusCode == http.StatusOK {
+		return errBoostFallback
 	}
 
 	*writeBuf = (*writeBuf)[:0]
@@ -382,6 +444,7 @@ func downloadBoostChunk(
 
 		n, readErr := resp.Body.Read(readBuf)
 		if n > 0 {
+			watchdog.Reset(segmentStallTimeout)
 			curEnd = pool.currentEnd(chunk)
 			maxAllow := curEnd - pendingPos + 1
 			if maxAllow <= 0 {
@@ -391,8 +454,11 @@ func downloadBoostChunk(
 				n = int(maxAllow)
 			}
 			if limiter != nil {
-				if err := limiter.WaitN(ctx, n); err != nil {
+				if err := limiter.WaitN(attemptCtx, n); err != nil {
 					_ = flush()
+					if stalled.Load() {
+						return errSegmentStalled
+					}
 					return err
 				}
 			}
@@ -407,6 +473,9 @@ func downloadBoostChunk(
 		if readErr != nil {
 			if fErr := flush(); fErr != nil {
 				return fErr
+			}
+			if stalled.Load() {
+				return errSegmentStalled
 			}
 			if readErr == io.EOF {
 				return nil

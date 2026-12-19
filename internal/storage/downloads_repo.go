@@ -17,7 +17,7 @@ func (s *Store) RecoverInterrupted() error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`UPDATE downloads SET status = ? WHERE status = ?`, types.StatusPaused, types.StatusDownloading); err != nil {
+	if _, err := tx.Exec(`UPDATE downloads SET status = ? WHERE status IN (?, ?)`, types.StatusPaused, types.StatusDownloading, types.StatusReconnecting); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE packets SET state = ? WHERE state = ?`, types.PacketPending, types.PacketActive); err != nil {

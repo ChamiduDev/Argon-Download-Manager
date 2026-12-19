@@ -447,7 +447,13 @@
       <div class="bw-card"><small>Boost Share</small><b id="bwBoostShare">0%</b></div>
       <div class="bw-card"><small>Monthly Cap</small><b id="bwCapStatus">Unlimited</b></div>
     </div>
-    <svg class="bw-chart" id="bwChart" viewBox="0 0 640 180" preserveAspectRatio="none"></svg>
+    <div class="bw-meta num">
+      <span class="muted" id="bwPeakLabel">Peak: 0 B/day</span>
+      <span class="bw-readout" id="bwHoverReadout">Hover chart to inspect daily usage</span>
+    </div>
+    <div class="bw-chart-wrap">
+      <svg class="bw-chart" id="bwChart" viewBox="0 0 640 190" preserveAspectRatio="none"></svg>
+    </div>
     <div class="pkt-legend">
       <span><i class="dot" style="background:var(--accent)"></i>Normal / Total Downloaded</span>
       <span><i class="dot" style="background:var(--violet)"></i>Boost Mode</span>
