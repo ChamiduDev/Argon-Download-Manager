@@ -115,6 +115,9 @@
         <label class="field"><span>File name <span class="muted">(optional)</span></span>
           <input id="inName" type="text" placeholder="Use name from source">
         </label>
+        <label class="field"><span>Mirror URLs <span class="muted">(optional, one per line)</span></span>
+          <textarea id="inMirrors" rows="2" placeholder="https://mirror1.example.com/file.zip"></textarea>
+        </label>
       </div>
 
       <div data-newpane="batch" hidden>
@@ -314,16 +317,22 @@
 </dialog>
 
 <!-- Refresh link -->
-<dialog id="dlgRefresh" class="modal narrow">
-  <form method="dialog">
-    <div class="modal-body">
+<dialog id="dlgRefreshLink" class="modal narrow">
+  <form id="formRefreshLink">
+    <div class="modal-head">
       <h2>Refresh download link</h2>
-      <p class="muted">Paste a fresh URL. Downloaded data is kept.</p>
-      <input id="refreshUrl" type="text">
+      <button type="button" class="icon-btn" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+    <div class="modal-body">
+      <p class="muted">Paste a fresh URL. Existing partial data is preserved after verifying file size and resume support.</p>
+      <label class="field">New URL
+        <input id="inRefreshLinkURL" type="text" placeholder="https://…">
+      </label>
+      <p class="error" id="refreshLinkError" hidden></p>
     </div>
     <div class="modal-foot">
-      <button class="btn" value="cancel">Cancel</button>
-      <button class="btn primary" value="ok">Update and resume</button>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="btnRefreshLink">Verify &amp; Resume</button>
     </div>
   </form>
 </dialog>

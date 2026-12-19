@@ -521,7 +521,11 @@ func (a *App) RetryDownload(id string) error {
 }
 
 func (a *App) RefreshLink(id, url string) error {
-	return a.mgr.RefreshLink(id, url)
+	return a.mgr.RefreshTaskURL(id, url)
+}
+
+func (a *App) RefreshTaskURL(id, newURL string) error {
+	return a.mgr.RefreshTaskURL(id, newURL)
 }
 
 func (a *App) RemoveDownload(id string, deleteFiles bool) error {

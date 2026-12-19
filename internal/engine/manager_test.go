@@ -472,3 +472,228 @@ func TestHTTPReconnectPreservesProgress(t *testing.T) {
 		t.Fatalf("expected clean SHA-256 after Boost mid-stream reconnect, got %+v err=%v", chk2, err)
 	}
 }
+
+func TestRefreshTaskURL_MatchingAndMismatchedSize(t *testing.T) {
+	payload := bytes.Repeat([]byte("REFRESH-OK-DATA-"), 8192) // 128 KiB
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	expiredSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer expiredSrv.Close()
+
+	wrongSizeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", "1024")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 1024))
+	}))
+	defer wrongSizeSrv.Close()
+
+	validSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer validSrv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// Seed a partial .fgpart + expired task with known size.
+	savePath := filepath.Join(tmpDir, "refresh.bin")
+	tempPath := savePath + ".fgpart"
+	half := len(payload) / 2
+	partBuf := make([]byte, len(payload))
+	copy(partBuf[:half], payload[:half])
+	if err := os.WriteFile(tempPath, partBuf, 0o644); err != nil {
+		t.Fatalf("write part: %v", err)
+	}
+	segs, pkts := BuildSegmentsAndPackets(1, int64(len(payload)))
+	segs[0].Done = float64(half)
+	SyncSegmentPackets(pkts, 0, int64(half), false)
+	dl := &types.Download{
+		ID:           "dl-refresh-1",
+		Priority:     0,
+		SegmentCount: 1,
+		Name:         "refresh.bin",
+		URL:          expiredSrv.URL + "/refresh.bin",
+		Type:         types.TypeHTTP,
+		Category:     "Other",
+		Size:         int64(len(payload)),
+		Downloaded:   int64(half),
+		Status:       types.StatusExpired,
+		Error:        "HTTP 403: link expired",
+		SavePath:     savePath,
+		TempPath:     tempPath,
+		AddedAt:      time.Now().UnixMilli(),
+		ScheduleMode: "none",
+		Segments:     segs,
+		Packets:      pkts,
+	}
+	if err := store.InsertDownload(dl); err != nil {
+		t.Fatalf("insert download: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks = append(mgr.tasks, dl)
+	mgr.mu.Unlock()
+
+	// 1) Mismatched Content-Length must be rejected without modifying URL or .fgpart.
+	if err := mgr.RefreshTaskURL(dl.ID, wrongSizeSrv.URL+"/refresh.bin"); err == nil {
+		t.Fatalf("expected RefreshTaskURL to reject mismatched size")
+	}
+	if cur := mgr.ListDownloads()[0]; cur.URL != expiredSrv.URL+"/refresh.bin" || cur.Status != types.StatusExpired {
+		t.Fatalf("expected URL and status unchanged after rejected refresh, got %+v", cur)
+	}
+
+	// 2) Matching Content-Length + Range support must succeed and complete the download.
+	if err := mgr.RefreshTaskURL(dl.ID, validSrv.URL+"/refresh.bin"); err != nil {
+		t.Fatalf("expected RefreshTaskURL to succeed, got %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		d := mgr.ListDownloads()[0]
+		if d.Status == types.StatusCompleted {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if d := mgr.ListDownloads()[0]; d.Status != types.StatusCompleted || d.URL != validSrv.URL+"/refresh.bin" {
+		t.Fatalf("expected completed download with refreshed URL, got status=%s url=%s err=%s", d.Status, d.URL, d.Error)
+	}
+	chk, err := mgr.VerifyChecksum(dl.ID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("expected clean SHA-256 after RefreshTaskURL, got %+v err=%v", chk, err)
+	}
+}
+
+func TestMirrorFailover_HTTP(t *testing.T) {
+	payload := bytes.Repeat([]byte("MIRROR-FAILOVER-"), 8192) // 128 KiB
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer primarySrv.Close()
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer mirrorSrv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.AddDownloads([]types.Request{{
+		URL:        primarySrv.URL + "/mirror.bin",
+		MirrorURLs: []string{mirrorSrv.URL + "/mirror.bin"},
+		Dir:        tmpDir,
+		Segments:   2,
+	}}); err != nil {
+		t.Fatalf("add download failed: %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	var dl types.Download
+	for time.Now().Before(deadline) {
+		list := mgr.ListDownloads()
+		if len(list) > 0 {
+			dl = list[0]
+			if dl.Status == types.StatusCompleted {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if dl.Status != types.StatusCompleted {
+		t.Fatalf("expected mirror failover download to complete, got status=%s err=%s", dl.Status, dl.Error)
+	}
+	if dl.ActiveMirror != mirrorSrv.URL+"/mirror.bin" {
+		t.Fatalf("expected ActiveMirror=%q, got %q", mirrorSrv.URL+"/mirror.bin", dl.ActiveMirror)
+	}
+	chk, err := mgr.VerifyChecksum(dl.ID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("expected clean SHA-256 after mirror failover, got %+v err=%v", chk, err)
+	}
+}

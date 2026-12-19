@@ -457,12 +457,26 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 			}
 		}
 
+		var mirrors []string
+		seenMirror := map[string]bool{strings.ToLower(strings.TrimSpace(r.URL)): true}
+		for _, mURL := range r.MirrorURLs {
+			u := strings.TrimSpace(mURL)
+			if u == "" || seenMirror[strings.ToLower(u)] {
+				continue
+			}
+			if system.ValidateURL(u) == nil && (strings.HasPrefix(strings.ToLower(u), "http://") || strings.HasPrefix(strings.ToLower(u), "https://")) {
+				seenMirror[strings.ToLower(u)] = true
+				mirrors = append(mirrors, u)
+			}
+		}
+
 		segs, pkts := BuildSegmentsAndPackets(segCount, r.Size)
 		dl := &types.Download{
 			ID:            newID(),
 			SegmentCount:  segCount,
 			Name:          name,
 			URL:           r.URL,
+			MirrorURLs:    mirrors,
 			Type:          dlType,
 			Category:      cat,
 			Size:          r.Size,
@@ -583,22 +597,84 @@ func (m *Manager) RetryDownload(id string) error {
 }
 
 func (m *Manager) RefreshLink(id, rawURL string) error {
-	if err := system.ValidateURL(rawURL); err != nil {
+	return m.RefreshTaskURL(id, rawURL)
+}
+
+func (m *Manager) RefreshTaskURL(id, newURL string) error {
+	newURL = strings.TrimSpace(newURL)
+	if err := system.ValidateURL(newURL); err != nil {
 		return err
 	}
+
 	m.mu.Lock()
 	t := m.findLocked(id)
 	if t == nil {
 		m.mu.Unlock()
 		return errors.New("download not found")
 	}
-	t.URL = rawURL
+	if t.Type != types.TypeHTTP {
+		m.mu.Unlock()
+		return errors.New("only HTTP/HTTPS downloads support link refresh")
+	}
+	if t.Status != types.StatusExpired && t.Status != types.StatusFailed && t.Status != types.StatusPaused {
+		m.mu.Unlock()
+		return fmt.Errorf("cannot refresh link while task is %s", t.Status)
+	}
+	oldSize := t.Size
+	oldDownloaded := t.Downloaded
+	headersRaw := t.HeadersRaw
+	cookies := t.Cookies
+	m.mu.Unlock()
+
+	probeCtx, cancel := context.WithTimeout(m.rootCtx, 15*time.Second)
+	defer cancel()
+	probe, err := probeHTTP(probeCtx, newURL, headersRaw, cookies)
+	if err != nil {
+		return fmt.Errorf("verify replacement URL: %w", err)
+	}
+	if oldSize > 0 && probe.Size > 0 && probe.Size != oldSize {
+		return fmt.Errorf("replacement URL file size (%d bytes) does not match existing download (%d bytes)", probe.Size, oldSize)
+	}
+	if oldDownloaded > 0 && !probe.AcceptRanges {
+		return errors.New("replacement URL does not support Range resume for partial downloads")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t = m.findLocked(id)
+	if t == nil {
+		return errors.New("download not found")
+	}
+	if t.Status != types.StatusExpired && t.Status != types.StatusFailed && t.Status != types.StatusPaused {
+		return fmt.Errorf("cannot refresh link while task is %s", t.Status)
+	}
+	t.URL = newURL
+	t.ActiveMirror = ""
 	t.Error = ""
+	if probe.ETag != "" {
+		t.ETag = probe.ETag
+	}
+	if probe.LastModified != "" {
+		t.LastModified = probe.LastModified
+	}
+	if t.Size <= 0 && probe.Size > 0 {
+		t.Size = probe.Size
+		if t.Downloaded == 0 {
+			n := t.SegmentCount
+			if n < 1 {
+				n = m.settings.Segments
+			}
+			if !probe.AcceptRanges {
+				n = 1
+			}
+			t.Segments, t.Packets = BuildSegmentsAndPackets(n, probe.Size)
+			_ = m.store.ReplaceSegmentsAndPackets(t)
+		}
+	}
 	t.Status = types.StatusQueued
 	_ = m.store.UpdateDownloadMeta(t)
 	m.promoteLocked()
 	m.emitSnapshotLocked()
-	m.mu.Unlock()
 	return nil
 }
 
@@ -1031,6 +1107,14 @@ func (m *Manager) startWorkerLocked(t *types.Download) {
 						cur.Speed = 0
 						cur.Error = fmt.Sprintf("Reconnecting (%d): %s", attempt, reason)
 						_ = m.store.SaveProgress(cur)
+						m.emitSnapshotLocked()
+					}
+					m.mu.Unlock()
+				},
+				OnMirrorSwitch: func(activeURL string) {
+					m.mu.Lock()
+					if cur := m.findLocked(dlCopy.ID); cur != nil {
+						cur.ActiveMirror = activeURL
 						m.emitSnapshotLocked()
 					}
 					m.mu.Unlock()

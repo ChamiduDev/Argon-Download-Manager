@@ -50,6 +50,8 @@ type Download struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	URL          string    `json:"url"`
+	MirrorURLs   []string  `json:"mirrorUrls,omitempty"`
+	ActiveMirror string    `json:"activeMirror,omitempty"`
 	Type         string    `json:"type"`
 	Category     string    `json:"category"`
 	Size         int64     `json:"size"`
@@ -85,8 +87,9 @@ type Download struct {
 }
 
 type Request struct {
-	URL           string `json:"url"`
-	Name          string `json:"name"`
+	URL           string   `json:"url"`
+	MirrorURLs    []string `json:"mirrorUrls,omitempty"`
+	Name          string   `json:"name"`
 	Dir           string `json:"dir"`
 	Segments      int    `json:"segments"`
 	Headers       string `json:"headers"`

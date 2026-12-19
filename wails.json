@@ -10,7 +10,7 @@
   },
   "info": {
     "productName": "Argon Download Manager",
-    "productVersion": "1.4.2",
+    "productVersion": "1.5.0",
     "companyName": "Argon",
     "comments": "Fast multi-segment HTTP and BitTorrent download manager"
   }

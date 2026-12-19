@@ -90,6 +90,7 @@ export namespace types {
 	}
 	export class Request {
 	    url: string;
+	    mirrorUrls?: string[];
 	    name: string;
 	    dir: string;
 	    segments: number;
@@ -113,6 +114,7 @@ export namespace types {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.url = source["url"];
+	        this.mirrorUrls = source["mirrorUrls"];
 	        this.name = source["name"];
 	        this.dir = source["dir"];
 	        this.segments = source["segments"];
@@ -280,6 +282,8 @@ export namespace types {
 	    id: string;
 	    name: string;
 	    url: string;
+	    mirrorUrls?: string[];
+	    activeMirror?: string;
 	    type: string;
 	    category: string;
 	    size: number;
@@ -310,6 +314,8 @@ export namespace types {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.url = source["url"];
+	        this.mirrorUrls = source["mirrorUrls"];
+	        this.activeMirror = source["activeMirror"];
 	        this.type = source["type"];
 	        this.category = source["category"];
 	        this.size = source["size"];
