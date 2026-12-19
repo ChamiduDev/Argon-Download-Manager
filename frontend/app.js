@@ -759,6 +759,32 @@
     const st = await Backend.GetExtensionStatus();
     $('#extDot').classList.toggle('ok', st.connected);
     $('#extStatus').textContent = st.connected ? `Listening on port ${st.port}${Backend.isMock ? ' (simulated)' : ''}` : 'Extension not connected';
+    refreshMagnetStatus();
+  };
+  async function refreshMagnetStatus() {
+    const dot = $('#magnetDot'), txt = $('#magnetStatus');
+    if (!dot || !txt || Backend.isMock) return;
+    try {
+      const ok = await Backend.IsMagnetHandlerRegistered();
+      dot.classList.toggle('ok', !!ok);
+      txt.textContent = ok ? 'Magnet & .torrent handler: Registered' : 'Magnet & .torrent handler: Not registered';
+    } catch (_) {
+      txt.textContent = 'Magnet & .torrent handler: Unavailable';
+    }
+  }
+  $('#btnRegMagnet').onclick = async () => {
+    try {
+      await Backend.RegisterMagnetHandler();
+      await refreshMagnetStatus();
+      toast('Handlers registered', 'Argon can now be selected in Windows "Open with" / Default Apps for magnet: and .torrent.');
+    } catch (err) { toast('Registration failed', String(err)); }
+  };
+  $('#btnUnregMagnet').onclick = async () => {
+    try {
+      await Backend.UnregisterMagnetHandler();
+      await refreshMagnetStatus();
+      toast('Handlers unregistered', 'Removed Argon magnet: and .torrent associations.');
+    } catch (err) { toast('Unregister failed', String(err)); }
   };
   // Appearance changes preview live; closing without saving restores them.
   form.addEventListener('change', e => { if (e.target.closest('[data-pane=appearance]')) applySettings({ ...settings, ...readForm() }); });
@@ -965,6 +991,21 @@
     setNewTab('single'); inspect();
     $('#dlgNew').showModal(); $('#inUrl').focus();
   }
+  function openNewTorrent(fileObj) {
+    if (!fileObj || !fileObj.data) return;
+    if ($('#dlgNew').open) $('#dlgNew').close();
+    $('#formNew').reset();
+    torrent = { name: fileObj.name || 'download.torrent', data: fileObj.data };
+    $('#torrentName').textContent = torrent.name;
+    $('#batchPreview').textContent = '0 links';
+    $('#inDir').value = settings.saveDir || '';
+    $('#inSegments').value = $('#segVal').textContent = settings.segments || 8;
+    $('#inUrl').value = '';
+    $('#inScheduleMode').value = 'none';
+    $('#scheduleFields').hidden = true;
+    setNewTab('single'); inspect();
+    $('#dlgNew').showModal();
+  }
   $('#btnNew').onclick = () => openNew();
   $('#inUrl').oninput = () => { torrent = null; $('#inTorrent').value = ''; $('#torrentName').textContent = 'No file selected'; $('#newError').hidden = true; inspect(); };
   $('#inSegments').oninput = e => $('#segVal').textContent = e.target.value;
@@ -1097,9 +1138,63 @@
     $('#simPanel').onclick = e => { if (e.target.dataset.sim) window.MockBackend.simulate(e.target.dataset.sim); };
   }
 
+  /* ---------- drag & drop zone ---------- */
+  let dropDepth = 0;
+  const dropOverlay = $('#dropOverlay');
+  const isExternalDrag = e => !dragId && e.dataTransfer && (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/plain'));
+  window.addEventListener('dragenter', e => {
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    dropDepth++;
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  window.addEventListener('dragover', e => {
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', e => {
+    if (dragId) return;
+    dropDepth = Math.max(0, dropDepth - 1);
+    if (dropDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+  });
+  window.addEventListener('drop', e => {
+    if (dragId) return;
+    dropDepth = 0;
+    if (dropOverlay) dropOverlay.hidden = true;
+    if (!e.dataTransfer) return;
+    const files = [...(e.dataTransfer.files || [])];
+    const tor = files.find(f => /\.torrent$/i.test(f.name));
+    if (tor) {
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => openNewTorrent({ name: tor.name, data: reader.result.split(',')[1] || '' });
+      reader.readAsDataURL(tor);
+      return;
+    }
+    const rawText = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').trim();
+    if (rawText) {
+      const firstLine = rawText.split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith('#')) || '';
+      const norm = normalizeUrl(firstLine);
+      if (norm) {
+        e.preventDefault();
+        if ($('#dlgNew').open) $('#dlgNew').close();
+        openNew(norm);
+      }
+    }
+  });
+
   Backend.on('downloads:update', onUpdate);
   Backend.on('download:completed', t => toast('Download complete', t.name));
   Backend.on('app:notice', n => toast(n.title, n.message));
+  Backend.on('app:drop-link', payload => {
+    const url = payload && payload.url ? payload.url : '';
+    const norm = normalizeUrl(url);
+    if (!norm) return;
+    if ($('#dlgNew').open) $('#dlgNew').close();
+    openNew(norm);
+  });
+  Backend.on('app:drop-torrent', fileObj => openNewTorrent(fileObj));
   Backend.on('settings:updated', next => {
     if (!next) return;
     settings = next;
@@ -1196,6 +1291,22 @@
       applyThrottleUI(await Backend.GetThrottleState().catch(() => ({ active: false })));
       onUpdate(await Backend.GetDownloads());
       Backend.start();
+      if (!Backend.isMock) {
+        const launchItems = await Backend.ConsumePendingLaunch().catch(() => []);
+        if (Array.isArray(launchItems) && launchItems.length) {
+          for (const it of launchItems) {
+            if (it.kind === 'link' && it.url) {
+              const norm = normalizeUrl(it.url);
+              if (norm) {
+                if ($('#dlgNew').open) $('#dlgNew').close();
+                openNew(norm);
+              }
+            } else if (it.kind === 'torrent' && it.data) {
+              openNewTorrent(it);
+            }
+          }
+        }
+      }
     } catch (err) {
       toast('Backend unavailable', String(err));
     }

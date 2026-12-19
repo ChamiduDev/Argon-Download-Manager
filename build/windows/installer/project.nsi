@@ -121,6 +121,27 @@ Section "Argon Download Manager (Required)" SecMain
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
 
+    WriteRegStr HKCU "Software\Classes\ArgonDownloadManager.magnet" "" "URL:Magnet Protocol"
+    WriteRegStr HKCU "Software\Classes\ArgonDownloadManager.magnet" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\ArgonDownloadManager.magnet\DefaultIcon" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}",0'
+    WriteRegStr HKCU "Software\Classes\ArgonDownloadManager.magnet\shell\open\command" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\magnet" "" "URL:Magnet Protocol"
+    WriteRegStr HKCU "Software\Classes\magnet" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\magnet\DefaultIcon" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}",0'
+    WriteRegStr HKCU "Software\Classes\magnet\shell\open\command" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\Argon.Torrent" "" "Torrent File"
+    WriteRegStr HKCU "Software\Classes\Argon.Torrent\DefaultIcon" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}",0'
+    WriteRegStr HKCU "Software\Classes\Argon.Torrent\shell\open\command" "" '"$INSTDIR\${PRODUCT_EXECUTABLE}" "%1"'
+    WriteRegStr HKCU "Software\Classes\.torrent\OpenWithProgids" "Argon.Torrent" ""
+
+    WriteRegStr HKCU "Software\ArgonDownloadManager\Capabilities" "ApplicationName" "${INFO_PRODUCTNAME}"
+    WriteRegStr HKCU "Software\ArgonDownloadManager\Capabilities" "ApplicationDescription" "Fast multi-segment HTTP and BitTorrent download manager"
+    WriteRegStr HKCU "Software\ArgonDownloadManager\Capabilities\URLAssociations" "magnet" "ArgonDownloadManager.magnet"
+    WriteRegStr HKCU "Software\ArgonDownloadManager\Capabilities\FileAssociations" ".torrent" "Argon.Torrent"
+    WriteRegStr HKCU "Software\RegisteredApplications" "ArgonDownloadManager" "Software\ArgonDownloadManager\Capabilities"
+
     !insertmacro wails.writeUninstaller
 SectionEnd
 
@@ -142,6 +163,13 @@ Section "uninstall"
 
     !insertmacro wails.unassociateFiles
     !insertmacro wails.unassociateCustomProtocols
+
+    DeleteRegKey HKCU "Software\Classes\ArgonDownloadManager.magnet"
+    DeleteRegKey HKCU "Software\Classes\magnet"
+    DeleteRegKey HKCU "Software\Classes\Argon.Torrent"
+    DeleteRegValue HKCU "Software\Classes\.torrent\OpenWithProgids" "Argon.Torrent"
+    DeleteRegKey HKCU "Software\ArgonDownloadManager"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "ArgonDownloadManager"
 
     !insertmacro wails.deleteUninstaller
 SectionEnd

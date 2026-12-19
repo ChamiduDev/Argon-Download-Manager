@@ -4,19 +4,26 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"flashget-go/internal/engine"
@@ -39,6 +46,9 @@ type App struct {
 	hasExtFS     bool
 	trayIcon     []byte
 	stopTray     func()
+	ipcListener  net.Listener
+	ipcPortPath  string
+	initialArgs  []string
 	quitting     atomic.Bool
 	hiddenToTray atomic.Bool
 }
@@ -58,6 +68,188 @@ func (a *App) SetTrayIcon(icon []byte) {
 	a.trayIcon = icon
 }
 
+type LaunchItem struct {
+	Kind string `json:"kind"` // "link" | "torrent"
+	URL  string `json:"url,omitempty"`
+	Name string `json:"name,omitempty"`
+	Data string `json:"data,omitempty"`
+}
+
+type ipcLaunchPayload struct {
+	Args    []string `json:"args"`
+	WorkDir string   `json:"workDir"`
+}
+
+type ipcEndpoint struct {
+	Port  int    `json:"port"`
+	Token string `json:"token"`
+}
+
+func instancePortFile() string {
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || cfgDir == "" {
+		cfgDir = os.TempDir()
+	}
+	return filepath.Join(cfgDir, "ArgonDownloadManager", "instance.port")
+}
+
+// TryForwardToRunningInstance forwards CLI args to an already-running Argon instance
+// via authenticated loopback HTTP (bypassing Windows UIPI blocks on WM_COPYDATA).
+func (a *App) TryForwardToRunningInstance(args []string) bool {
+	raw, err := os.ReadFile(instancePortFile())
+	if err != nil {
+		return false
+	}
+	var ep ipcEndpoint
+	if err := json.Unmarshal(raw, &ep); err != nil || ep.Port <= 0 || ep.Token == "" {
+		return false
+	}
+	wd, _ := os.Getwd()
+	body, _ := json.Marshal(ipcLaunchPayload{Args: args, WorkDir: wd})
+	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/open", ep.Port), bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Argon-Token", ep.Token)
+	client := &http.Client{
+		Timeout: 450 * time.Millisecond,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{Timeout: 300 * time.Millisecond}).DialContext,
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func (a *App) startInstanceIPC(appDataDir string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	tokBytes := make([]byte, 16)
+	if _, err := rand.Read(tokBytes); err != nil {
+		_ = ln.Close()
+		return
+	}
+	token := hex.EncodeToString(tokBytes)
+
+	a.ipcListener = ln
+	a.ipcPortPath = filepath.Join(appDataDir, "instance.port")
+	addr := ln.Addr().(*net.TCPAddr)
+	epRaw, _ := json.Marshal(ipcEndpoint{Port: addr.Port, Token: token})
+	_ = os.WriteFile(a.ipcPortPath, epRaw, 0o600)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		got := r.Header.Get("X-Argon-Token")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var payload ipcLaunchPayload
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		a.RestoreWindow()
+		if len(payload.Args) > 0 {
+			a.handleLaunchArgs(payload.Args, payload.WorkDir)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	go func() {
+		srv := &http.Server{Handler: mux}
+		_ = srv.Serve(ln)
+	}()
+}
+
+func (a *App) SetInitialArgs(args []string) {
+	a.initialArgs = append([]string(nil), args...)
+}
+
+func (a *App) DomReady(ctx context.Context) {
+	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
+		a.handleLaunchArgs(paths, "")
+	})
+}
+
+// ConsumePendingLaunch returns and clears any CLI arguments passed on initial startup
+// so the frontend can process magnet:/http(s)/.torrent launches after settings load.
+func (a *App) ConsumePendingLaunch() []LaunchItem {
+	args := append([]string(nil), a.initialArgs...)
+	a.initialArgs = nil
+	return a.parseLaunchArgs(args, "")
+}
+
+func (a *App) OnSecondInstance(data options.SecondInstanceData) {
+	a.RestoreWindow()
+	if len(data.Args) > 0 {
+		a.handleLaunchArgs(data.Args, data.WorkingDirectory)
+	}
+}
+
+func (a *App) parseLaunchArgs(args []string, workDir string) []LaunchItem {
+	var items []LaunchItem
+	for _, raw := range args {
+		arg := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if arg == "" {
+			continue
+		}
+		lower := strings.ToLower(arg)
+		if strings.HasPrefix(lower, "magnet:") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			items = append(items, LaunchItem{Kind: "link", URL: arg})
+			continue
+		}
+		if strings.HasSuffix(lower, ".torrent") {
+			target := arg
+			if !filepath.IsAbs(target) && workDir != "" {
+				target = filepath.Join(workDir, target)
+			}
+			info, err := os.Stat(target)
+			if err != nil || info.IsDir() || info.Size() > 10<<20 {
+				continue
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				continue
+			}
+			items = append(items, LaunchItem{
+				Kind: "torrent",
+				Name: filepath.Base(target),
+				Data: base64.StdEncoding.EncodeToString(data),
+			})
+		}
+	}
+	return items
+}
+
+func (a *App) handleLaunchArgs(args []string, workDir string) {
+	if a.ctx == nil {
+		return
+	}
+	items := a.parseLaunchArgs(args, workDir)
+	for _, it := range items {
+		a.RestoreWindow()
+		if it.Kind == "link" {
+			runtime.EventsEmit(a.ctx, "app:drop-link", map[string]string{"url": it.URL})
+		} else if it.Kind == "torrent" {
+			runtime.EventsEmit(a.ctx, "app:drop-torrent", map[string]string{
+				"name": it.Name,
+				"data": it.Data,
+			})
+		}
+	}
+}
+
 func (a *App) Startup(ctx context.Context) {
 	a.ctx, a.cancel = context.WithCancel(ctx)
 
@@ -75,6 +267,7 @@ func (a *App) Startup(ctx context.Context) {
 	}
 
 	dbPath := filepath.Join(appDataDir, "argon.db")
+	a.startInstanceIPC(appDataDir)
 
 	store, err := storage.Open(dbPath)
 	if err != nil {
@@ -165,8 +358,12 @@ func (a *App) Startup(ctx context.Context) {
 
 	a.stopTray = system.StartTray(
 		a.trayIcon,
-		func() { a.RestoreWindow() },
-		func() { _ = a.QuitApp() },
+		system.TrayCallbacks{
+			OnOpen:      func() { a.RestoreWindow() },
+			OnPauseAll:  func() { if a.mgr != nil { _ = a.mgr.PauseAll() } },
+			OnResumeAll: func() { if a.mgr != nil { _ = a.mgr.ResumeAll() } },
+			OnExit:      func() { _ = a.QuitApp() },
+		},
 	)
 
 	go scheduler.Run(a.ctx, scheduler.Callbacks{
@@ -258,6 +455,14 @@ func (a *App) QuitApp() error {
 }
 
 func (a *App) Shutdown(ctx context.Context) {
+	if a.ipcListener != nil {
+		_ = a.ipcListener.Close()
+		a.ipcListener = nil
+	}
+	if a.ipcPortPath != "" {
+		_ = os.Remove(a.ipcPortPath)
+		a.ipcPortPath = ""
+	}
 	if a.stopTray != nil {
 		a.stopTray()
 		a.stopTray = nil
@@ -319,6 +524,15 @@ func (a *App) EmitDownloadsUpdate(list []types.Download) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "downloads:update", list)
 	}
+	active := 0
+	var downBps float64
+	for _, d := range list {
+		if d.Status == types.StatusDownloading || d.Status == types.StatusReconnecting {
+			active++
+			downBps += d.Speed
+		}
+	}
+	system.UpdateTrayHUD(active, downBps)
 }
 
 func (a *App) EmitDownloadCompleted(d types.Download) {
@@ -526,6 +740,18 @@ func (a *App) RefreshLink(id, url string) error {
 
 func (a *App) RefreshTaskURL(id, newURL string) error {
 	return a.mgr.RefreshTaskURL(id, newURL)
+}
+
+func (a *App) RegisterMagnetHandler() error {
+	return system.RegisterMagnetHandler()
+}
+
+func (a *App) UnregisterMagnetHandler() error {
+	return system.UnregisterMagnetHandler()
+}
+
+func (a *App) IsMagnetHandlerRegistered() bool {
+	return system.IsMagnetHandlerRegistered()
 }
 
 func (a *App) RemoveDownload(id string, deleteFiles bool) error {

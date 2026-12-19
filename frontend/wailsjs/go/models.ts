@@ -1,3 +1,26 @@
+export namespace app {
+	
+	export class LaunchItem {
+	    kind: string;
+	    url?: string;
+	    name?: string;
+	    data?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LaunchItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.url = source["url"];
+	        this.name = source["name"];
+	        this.data = source["data"];
+	    }
+	}
+
+}
+
 export namespace embed {
 	
 	export class FS {
@@ -10,6 +33,25 @@ export namespace embed {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	
+	    }
+	}
+
+}
+
+export namespace options {
+	
+	export class SecondInstanceData {
+	    Args: string[];
+	    WorkingDirectory: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SecondInstanceData(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Args = source["Args"];
+	        this.WorkingDirectory = source["WorkingDirectory"];
 	    }
 	}
 

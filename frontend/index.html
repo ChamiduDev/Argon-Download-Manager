@@ -268,6 +268,14 @@
           <label class="switch"><span>Sync browser cookies &amp; headers <small>Forward cookies &amp; User-Agent from extension</small></span><input type="checkbox" name="syncCookies"><i></i></label>
           <label class="switch"><span>Minimize to tray on close</span><input type="checkbox" name="tray"><i></i></label>
           <label class="switch"><span>Launch at Windows startup</span><input type="checkbox" name="launchAtStartup"><i></i></label>
+          <div class="ext-card">
+            <div class="status-line"><span class="dot" id="magnetDot"></span><span id="magnetStatus">Magnet &amp; .torrent handler: Checking…</span></div>
+            <div class="inline">
+              <button type="button" class="btn small primary" id="btnRegMagnet"><span data-icon="magnet"></span>Register Magnet &amp; .torrent</button>
+              <button type="button" class="btn small" id="btnUnregMagnet">Unregister</button>
+            </div>
+            <small class="muted">Registers Argon in Windows "Open with" / Default Apps (or Linux xdg-mime) for <code>magnet:</code> links and <code>.torrent</code> files.</small>
+          </div>
         </section>
         <section data-pane="about" hidden>
           <div class="about-head">
@@ -479,6 +487,14 @@
     <button class="btn primary" id="btnCancelShutdown">Cancel Shutdown</button>
   </div>
 </dialog>
+
+<div id="dropOverlay" class="drop-overlay" hidden>
+  <div class="drop-card">
+    <span data-icon="down"></span>
+    <b>Drop URL, Magnet link, or .torrent file</b>
+    <span class="muted">Release to add to Argon Download Manager</span>
+  </div>
+</div>
 
 <div id="toasts" popover="manual" aria-live="polite"></div>
 

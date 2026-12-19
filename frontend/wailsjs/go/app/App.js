@@ -14,6 +14,10 @@ export function CheckForUpdates() {
   return window['go']['app']['App']['CheckForUpdates']();
 }
 
+export function ConsumePendingLaunch() {
+  return window['go']['app']['App']['ConsumePendingLaunch']();
+}
+
 export function DownloadAndInstallUpdate(arg1) {
   return window['go']['app']['App']['DownloadAndInstallUpdate'](arg1);
 }
@@ -98,8 +102,16 @@ export function InspectSource(arg1) {
   return window['go']['app']['App']['InspectSource'](arg1);
 }
 
+export function IsMagnetHandlerRegistered() {
+  return window['go']['app']['App']['IsMagnetHandlerRegistered']();
+}
+
 export function MinimizeToTray() {
   return window['go']['app']['App']['MinimizeToTray']();
+}
+
+export function OnSecondInstance(arg1) {
+  return window['go']['app']['App']['OnSecondInstance'](arg1);
 }
 
 export function OpenDownloadFolder(arg1) {
@@ -154,6 +166,10 @@ export function RefreshTaskURL(arg1, arg2) {
   return window['go']['app']['App']['RefreshTaskURL'](arg1, arg2);
 }
 
+export function RegisterMagnetHandler() {
+  return window['go']['app']['App']['RegisterMagnetHandler']();
+}
+
 export function RemoveDownload(arg1, arg2) {
   return window['go']['app']['App']['RemoveDownload'](arg1, arg2);
 }
@@ -194,12 +210,24 @@ export function SetExtensionFS(arg1) {
   return window['go']['app']['App']['SetExtensionFS'](arg1);
 }
 
+export function SetInitialArgs(arg1) {
+  return window['go']['app']['App']['SetInitialArgs'](arg1);
+}
+
 export function SetOneTimeShutdown(arg1) {
   return window['go']['app']['App']['SetOneTimeShutdown'](arg1);
 }
 
 export function SetTrayIcon(arg1) {
   return window['go']['app']['App']['SetTrayIcon'](arg1);
+}
+
+export function TryForwardToRunningInstance(arg1) {
+  return window['go']['app']['App']['TryForwardToRunningInstance'](arg1);
+}
+
+export function UnregisterMagnetHandler() {
+  return window['go']['app']['App']['UnregisterMagnetHandler']();
 }
 
 export function VerifyChecksum(arg1, arg2, arg3) {

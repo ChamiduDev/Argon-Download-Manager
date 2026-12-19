@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -27,8 +28,12 @@ var wailsConfig []byte
 func main() {
 	system.SetCurrentVersionFromWailsJSON(wailsConfig)
 	application := app.New()
+	if application.TryForwardToRunningInstance(os.Args[1:]) {
+		return
+	}
 	application.SetExtensionFS(extensionAssets)
 	application.SetTrayIcon(trayIcon)
+	application.SetInitialArgs(os.Args[1:])
 
 	err := wails.Run(&options.App{
 		Title:     "Argon Download Manager",
@@ -39,7 +44,16 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop:     true,
+			DisableWebViewDrop: false,
+		},
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "com.argon.downloadmanager",
+			OnSecondInstanceLaunch: application.OnSecondInstance,
+		},
 		OnStartup:     application.Startup,
+		OnDomReady:    application.DomReady,
 		OnBeforeClose: application.BeforeClose,
 		OnShutdown:    application.Shutdown,
 		Bind: []interface{}{
