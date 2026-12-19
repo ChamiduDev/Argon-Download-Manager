@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func TestCompareSemver(t *testing.T) {
 }
 
 func TestCheckForUpdates(t *testing.T) {
-	// 1. Newer release available (v1.2.0 > v1.1.1)
+	// 1. Newer release available (v1.2.0 > v1.1.1) with both Windows and Linux assets
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"tag_name": "v1.2.0",
@@ -39,6 +40,7 @@ func TestCheckForUpdates(t *testing.T) {
 			"assets": []map[string]string{
 				{"name": "argon-download-manager.exe", "browser_download_url": "https://example.com/argon.exe"},
 				{"name": "ArgonDownloadManager-v1.2.0-Setup.exe", "browser_download_url": "https://example.com/installer.exe"},
+				{"name": "argon-download-manager_1.2.0_linux-portable.tar.gz", "browser_download_url": "https://example.com/argon-linux.tar.gz"},
 			},
 		})
 	}))
@@ -48,8 +50,39 @@ func TestCheckForUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckForUpdates failed: %v", err)
 	}
-	if !info.Available || info.LatestVersion != "v1.2.0" || !info.IsInstaller || info.AssetURL != "https://example.com/installer.exe" {
-		t.Fatalf("unexpected UpdateInfo: %+v", info)
+	wantURL := "https://example.com/installer.exe"
+	wantInst := true
+	if runtime.GOOS == "linux" {
+		wantURL = "https://example.com/argon-linux.tar.gz"
+		wantInst = false
+	}
+	if !info.Available || info.LatestVersion != "v1.2.0" || info.IsInstaller != wantInst || info.AssetURL != wantURL {
+		t.Fatalf("unexpected UpdateInfo for %s: %+v", runtime.GOOS, info)
+	}
+
+	// 1b. Newer release with no compatible asset for current OS -> Available=false
+	srvIncompatible := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assets := []map[string]string{
+			{"name": "argon-download-manager_1.2.0_linux-portable.tar.gz", "browser_download_url": "https://example.com/argon-linux.tar.gz"},
+		}
+		if runtime.GOOS == "linux" {
+			assets = []map[string]string{
+				{"name": "ArgonDownloadManager-v1.2.0-Setup.exe", "browser_download_url": "https://example.com/installer.exe"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v1.2.0",
+			"assets":   assets,
+		})
+	}))
+	defer srvIncompatible.Close()
+
+	incompatInfo, err := CheckForUpdates(context.Background(), srvIncompatible.URL)
+	if err != nil {
+		t.Fatalf("CheckForUpdates incompatible asset failed: %v", err)
+	}
+	if incompatInfo.Available {
+		t.Fatalf("expected Available=false when no compatible asset exists for %s, got %+v", runtime.GOOS, incompatInfo)
 	}
 
 	// 2. Same version (v1.1.1 == v1.1.1) -> no update notification
