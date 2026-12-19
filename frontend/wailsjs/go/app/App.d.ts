@@ -78,6 +78,8 @@ export function QuitApp():Promise<void>;
 
 export function RefreshLink(arg1:string,arg2:string):Promise<void>;
 
+export function RefreshTaskURL(arg1:string,arg2:string):Promise<void>;
+
 export function RemoveDownload(arg1:string,arg2:boolean):Promise<void>;
 
 export function RemoveDownloads(arg1:Array<string>,arg2:boolean):Promise<void>;

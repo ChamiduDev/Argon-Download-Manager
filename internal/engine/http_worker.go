@@ -91,9 +91,107 @@ type HTTPProbe struct {
 }
 
 type HTTPHooks struct {
-	OnMeta      func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet)
-	OnProgress  func(segIdx int, delta int64)
-	OnReconnect func(attempt int, reason string)
+	OnMeta         func(size int64, etag, lastMod, resolvedName string, segs []types.Segment, pkts []types.Packet)
+	OnProgress     func(segIdx int, delta int64)
+	OnReconnect    func(attempt int, reason string)
+	OnMirrorSwitch func(activeURL string)
+}
+
+type mirrorSelector struct {
+	mu           sync.Mutex
+	sources      []string
+	idx          int
+	failCount    int
+	expectedSize int64
+	headersRaw   string
+	cookies      string
+	onSwitch     func(string)
+}
+
+func newMirrorSelector(primary string, mirrors []string, expectedSize int64, headersRaw, cookies string, onSwitch func(string)) *mirrorSelector {
+	sources := []string{primary}
+	seen := map[string]bool{strings.ToLower(strings.TrimSpace(primary)): true}
+	for _, m := range mirrors {
+		u := strings.TrimSpace(m)
+		if u == "" || seen[strings.ToLower(u)] {
+			continue
+		}
+		seen[strings.ToLower(u)] = true
+		sources = append(sources, u)
+	}
+	return &mirrorSelector{
+		sources:      sources,
+		expectedSize: expectedSize,
+		headersRaw:   headersRaw,
+		cookies:      cookies,
+		onSwitch:     onSwitch,
+	}
+}
+
+func (ms *mirrorSelector) current() (url string, isPrimary bool) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return ms.sources[ms.idx], ms.idx == 0
+}
+
+func (ms *mirrorSelector) hasMore() bool {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return ms.idx+1 < len(ms.sources)
+}
+
+func (ms *mirrorSelector) recordSuccess() {
+	ms.mu.Lock()
+	ms.failCount = 0
+	ms.mu.Unlock()
+}
+
+func (ms *mirrorSelector) recordFailureAndMaybeSwitch(ctx context.Context, requireRange bool, threshold int) (string, bool) {
+	ms.mu.Lock()
+	if ms.idx+1 >= len(ms.sources) {
+		ms.mu.Unlock()
+		return "", false
+	}
+	ms.failCount++
+	if ms.failCount < threshold {
+		ms.mu.Unlock()
+		return "", false
+	}
+	startIdx := ms.idx
+	candidates := append([]string(nil), ms.sources[startIdx+1:]...)
+	expectedSize := ms.expectedSize
+	headersRaw := ms.headersRaw
+	cookies := ms.cookies
+	onSwitch := ms.onSwitch
+	ms.mu.Unlock()
+
+	for offset, cand := range candidates {
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		probe, err := probeHTTP(probeCtx, cand, headersRaw, cookies)
+		cancel()
+		if err != nil {
+			continue
+		}
+		if expectedSize > 0 && probe.Size > 0 && probe.Size != expectedSize {
+			continue
+		}
+		if requireRange && !probe.AcceptRanges {
+			continue
+		}
+		newIdx := startIdx + 1 + offset
+		ms.mu.Lock()
+		if newIdx > ms.idx {
+			ms.idx = newIdx
+			ms.failCount = 0
+		}
+		active := ms.sources[ms.idx]
+		ms.mu.Unlock()
+		if onSwitch != nil {
+			onSwitch(active)
+		}
+		return active, true
+	}
+	return "", false
 }
 
 var httpClient = &http.Client{
@@ -235,7 +333,7 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 		return HTTPProbe{}, &LinkExpiredError{Code: resp2.StatusCode}
 	}
 	if resp2.StatusCode >= 400 {
-		return HTTPProbe{}, fmt.Errorf("HTTP %d: %s", resp2.StatusCode, resp2.Status)
+		return HTTPProbe{}, &httpStatusError{Code: resp2.StatusCode, Status: resp2.Status}
 	}
 
 	var size int64 = resp2.ContentLength
@@ -261,10 +359,28 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 }
 
 func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limiter *RateLimiter, hooks HTTPHooks) error {
-	probe, err := probeHTTP(ctx, d.URL, d.HeadersRaw, d.Cookies)
+	startURL := d.URL
+	if d.ActiveMirror != "" {
+		startURL = d.ActiveMirror
+	}
+	mirrors := newMirrorSelector(startURL, d.MirrorURLs, d.Size, d.HeadersRaw, d.Cookies, hooks.OnMirrorSwitch)
+	activeURL, _ := mirrors.current()
+
+	probe, err := probeHTTP(ctx, activeURL, d.HeadersRaw, d.Cookies)
+	if err != nil && isTransientDisconnect(err) && mirrors.hasMore() {
+		if switchedURL, ok := mirrors.recordFailureAndMaybeSwitch(ctx, false, 1); ok {
+			activeURL = switchedURL
+			probe, err = probeHTTP(ctx, activeURL, d.HeadersRaw, d.Cookies)
+		}
+	}
 	if err != nil {
 		return err
 	}
+	mirrors.mu.Lock()
+	if mirrors.expectedSize <= 0 && probe.Size > 0 {
+		mirrors.expectedSize = probe.Size
+	}
+	mirrors.mu.Unlock()
 
 	resolvedName := resolveNameFromProbe(d.Name, probe)
 	if resolvedName != "" && resolvedName != d.Name {
@@ -372,7 +488,8 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 					case <-time.After(wait):
 					}
 				}
-				written, err := downloadSegmentAttempt(segCtx, d, f, idx, offset, size, done, useRange, limiter, hooks.OnProgress)
+				srcURL, isPrimary := mirrors.current()
+				written, err := downloadSegmentAttempt(segCtx, srcURL, isPrimary, d, f, idx, offset, size, done, useRange, limiter, hooks.OnProgress)
 				if useRange {
 					done += written
 				} else if err != nil {
@@ -380,6 +497,7 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 					done = 0
 				}
 				if err == nil {
+					mirrors.recordSuccess()
 					return
 				}
 				if errors.Is(err, context.Canceled) {
@@ -395,6 +513,19 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 					setErr(err)
 					cancelSegs()
 					return
+				}
+				threshold := 2
+				if errors.Is(err, errSegmentStalled) {
+					threshold = 1
+				}
+				if _, switched := mirrors.recordFailureAndMaybeSwitch(segCtx, useRange, threshold); switched {
+					if hooks.OnReconnect != nil {
+						hooks.OnReconnect(attempt+1, "Switched to mirror")
+					}
+					if attempt > 0 {
+						attempt-- // give the new mirror fresh retry budget
+					}
+					continue
 				}
 				if attempt == maxAttempts-1 {
 					setErr(&TransientPauseError{Reason: fmt.Sprintf("Disconnected (%v)", err)})
@@ -428,6 +559,8 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 
 func downloadSegmentAttempt(
 	ctx context.Context,
+	srcURL string,
+	isPrimary bool,
 	d *types.Download,
 	f *os.File,
 	segIdx int,
@@ -446,7 +579,7 @@ func downloadSegmentAttempt(
 	})
 	defer watchdog.Stop()
 
-	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, d.URL, nil)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, srcURL, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -456,7 +589,7 @@ func downloadSegmentAttempt(
 	if useRange {
 		end := offset + size - 1
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", writePos, end))
-		if d.ETag != "" {
+		if isPrimary && d.ETag != "" {
 			req.Header.Set("If-Range", d.ETag)
 		}
 	}

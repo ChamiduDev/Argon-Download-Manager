@@ -84,8 +84,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 main{flex:1;min-width:0;overflow:auto;padding:16px 20px 32px}
 .main-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
 .search-box{margin-left:auto;position:relative;display:flex;align-items:center;width:min(260px,100%);color:var(--muted)}
-.search-box svg.i{position:absolute;left:10px;width:14px;height:14px;pointer-events:none}
-.search-box input{width:100%;height:32px;padding:0 10px 0 30px;background:var(--surface);border:1px solid var(--border);border-radius:8px;outline:none;transition:border-color .15s,box-shadow .15s}
+.search-box>[data-icon]{position:absolute;left:10px;top:50%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;pointer-events:none;line-height:0}
+.search-box svg.i{width:14px;height:14px;display:block}
+.search-box input{width:100%;height:32px;padding:0 10px 0 30px;line-height:32px;background:var(--surface);border:1px solid var(--border);border-radius:8px;outline:none;transition:border-color .15s,box-shadow .15s}
 .search-box input:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 h1{font-size:18px;letter-spacing:-.02em}
 h2{font-size:15px;letter-spacing:-.01em}
@@ -103,11 +104,14 @@ h2{font-size:15px;letter-spacing:-.01em}
 .task.drop-after::after{bottom:-6px}
 .task-main{display:flex;gap:12px;padding:12px 14px;cursor:grab;border-radius:12px}
 .task-main:active{cursor:grabbing}
-.ficon{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--accent-soft);color:var(--accent)}
-.ficon[data-cat=Video]{color:var(--violet);background:color-mix(in srgb,var(--violet) 14%,transparent)}
-.ficon[data-cat=Archives]{color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,transparent)}
-.ficon[data-cat=Programs]{color:var(--green);background:color-mix(in srgb,var(--green) 14%,transparent)}
-.ficon svg.i{width:19px;height:19px}
+.ficon{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--surface-2);color:var(--muted);border:1px solid color-mix(in srgb,var(--border) 80%,transparent)}
+.ficon[data-cat=Images]{color:#0891b2;background:color-mix(in srgb,#06b6d4 14%,transparent);border-color:color-mix(in srgb,#06b6d4 28%,transparent)}
+.ficon[data-cat=Video]{color:var(--violet);background:color-mix(in srgb,var(--violet) 14%,transparent);border-color:color-mix(in srgb,var(--violet) 28%,transparent)}
+.ficon[data-cat=Archives]{color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,transparent);border-color:color-mix(in srgb,var(--amber) 28%,transparent)}
+.ficon[data-cat=Programs]{color:var(--green);background:color-mix(in srgb,var(--green) 14%,transparent);border-color:color-mix(in srgb,var(--green) 28%,transparent)}
+.ficon[data-cat=Documents]{color:var(--accent);background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}
+.ficon[data-cat=Music]{color:#db2777;background:color-mix(in srgb,#ec4899 14%,transparent);border-color:color-mix(in srgb,#ec4899 28%,transparent)}
+.ficon svg.i{width:20px;height:20px;stroke-width:1.9}
 .tbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 .title-row,.meta{display:flex;align-items:center;gap:8px;min-width:0}
 .fname{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

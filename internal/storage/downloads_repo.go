@@ -28,7 +28,7 @@ func (s *Store) RecoverInterrupted() error {
 
 func (s *Store) ListDownloads() ([]types.Download, error) {
 	rows, err := s.db.Query(`
-		SELECT id, priority, segment_count, name, url, type, category, size, downloaded, uploaded, status, error,
+		SELECT id, priority, segment_count, name, url, mirror_urls, type, category, size, downloaded, uploaded, status, error,
 		       save_path, temp_path, info_hash, sequential, headers_raw, cookies, etag, last_modified,
 		       selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop
 		FROM downloads
@@ -44,8 +44,9 @@ func (s *Store) ListDownloads() ([]types.Download, error) {
 		var d types.Download
 		var seqInt int
 		var selFilesRaw string
+		var mirrorsRaw string
 		err := rows.Scan(
-			&d.ID, &d.Priority, &d.SegmentCount, &d.Name, &d.URL, &d.Type, &d.Category, &d.Size, &d.Downloaded, &d.Uploaded,
+			&d.ID, &d.Priority, &d.SegmentCount, &d.Name, &d.URL, &mirrorsRaw, &d.Type, &d.Category, &d.Size, &d.Downloaded, &d.Uploaded,
 			&d.Status, &d.Error, &d.SavePath, &d.TempPath, &d.InfoHash, &seqInt, &d.HeadersRaw, &d.Cookies,
 			&d.ETag, &d.LastModified, &selFilesRaw, &d.TorrentName, &d.TorrentData,
 			&d.AddedAt, &d.ScheduleMode, &d.ScheduleAt, &d.ScheduleStop,
@@ -56,6 +57,9 @@ func (s *Store) ListDownloads() ([]types.Download, error) {
 		d.Sequential = seqInt != 0
 		if selFilesRaw != "" {
 			_ = json.Unmarshal([]byte(selFilesRaw), &d.SelectedFiles)
+		}
+		if mirrorsRaw != "" {
+			_ = json.Unmarshal([]byte(mirrorsRaw), &d.MirrorURLs)
 		}
 		d.Segments = []types.Segment{}
 		d.Packets = []types.Packet{}
@@ -115,17 +119,21 @@ func (s *Store) InsertDownload(d *types.Download) error {
 	defer tx.Rollback()
 
 	selRaw, _ := json.Marshal(d.SelectedFiles)
+	mirrorsRaw, _ := json.Marshal(d.MirrorURLs)
+	if len(d.MirrorURLs) == 0 {
+		mirrorsRaw = []byte("[]")
+	}
 	seqInt := 0
 	if d.Sequential {
 		seqInt = 1
 	}
 	_, err = tx.Exec(`
 		INSERT INTO downloads (
-			id, priority, segment_count, name, url, type, category, size, downloaded, uploaded, status, error,
+			id, priority, segment_count, name, url, mirror_urls, type, category, size, downloaded, uploaded, status, error,
 			save_path, temp_path, info_hash, sequential, headers_raw, cookies, etag, last_modified,
 			selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.Priority, d.SegmentCount, d.Name, d.URL, d.Type, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.Priority, d.SegmentCount, d.Name, d.URL, string(mirrorsRaw), d.Type, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
 		d.SavePath, d.TempPath, d.InfoHash, seqInt, d.HeadersRaw, d.Cookies, d.ETag, d.LastModified,
 		string(selRaw), d.TorrentName, d.TorrentData, d.AddedAt, d.ScheduleMode, d.ScheduleAt, d.ScheduleStop,
 	)
@@ -140,13 +148,17 @@ func (s *Store) InsertDownload(d *types.Download) error {
 }
 
 func (s *Store) UpdateDownloadMeta(d *types.Download) error {
+	mirrorsRaw, _ := json.Marshal(d.MirrorURLs)
+	if len(d.MirrorURLs) == 0 {
+		mirrorsRaw = []byte("[]")
+	}
 	_, err := s.db.Exec(`
 		UPDATE downloads
-		SET url = ?, name = ?, category = ?, size = ?, downloaded = ?, uploaded = ?, status = ?, error = ?,
+		SET url = ?, mirror_urls = ?, name = ?, category = ?, size = ?, downloaded = ?, uploaded = ?, status = ?, error = ?,
 		    save_path = ?, temp_path = ?, info_hash = ?, etag = ?, last_modified = ?,
 		    schedule_mode = ?, schedule_at = ?, schedule_stop = ?
 		WHERE id = ?`,
-		d.URL, d.Name, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
+		d.URL, string(mirrorsRaw), d.Name, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
 		d.SavePath, d.TempPath, d.InfoHash, d.ETag, d.LastModified,
 		d.ScheduleMode, d.ScheduleAt, d.ScheduleStop, d.ID,
 	)

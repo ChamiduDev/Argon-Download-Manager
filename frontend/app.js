@@ -14,9 +14,11 @@
     moon: '<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/>',
     gauge: '<path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
     file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/>',
-    video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>',
-    archive: '<path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM3 4h18v4H3zM10 12h4"/>',
-    app: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M4 9h16"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-4 4-2.5-2.5L3 19"/>',
+    video: '<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="m10 9 5.5 3-5.5 3z"/>',
+    archive: '<path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM3 4h18v4H3z"/><path d="M10 12h4M12 8v4"/>',
+    app: '<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M3.5 9h17M9 3.5v5.5M12 13v4M10 15h4"/>',
+    doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/><path d="M9 13h6M9 17h4"/>',
     music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
@@ -143,15 +145,29 @@
     }
   };
 
+  function fileKind(t) {
+    const extMatch = (t.name || t.savePath || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+    const ext = extMatch ? extMatch[1] : '';
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(ext)) return { cat: 'Images', ic: 'image' };
+    if (['mp4', 'mkv', 'avi', 'mov', 'webm', 'flv', 'wmv', 'm4v'].includes(ext)) return { cat: 'Video', ic: 'video' };
+    if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz'].includes(ext)) return { cat: 'Archives', ic: 'archive' };
+    if (['exe', 'msi', 'deb', 'dmg', 'apk', 'appimage', 'pkg'].includes(ext)) return { cat: 'Programs', ic: 'app' };
+    if (['pdf', 'doc', 'docx', 'txt', 'md', 'csv', 'xlsx', 'xls', 'pptx', 'ppt', 'rtf'].includes(ext)) return { cat: 'Documents', ic: 'doc' };
+    if (['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus'].includes(ext)) return { cat: 'Music', ic: 'music' };
+    const cat = t.category || 'Other';
+    const ic = { Images: 'image', Video: 'video', Archives: 'archive', Programs: 'app', Documents: 'doc', Music: 'music' }[cat] || 'file';
+    return { cat, ic };
+  }
+
   /* ---------- task cards ---------- */
   function createCard(t) {
     const el = document.createElement('article');
     el.className = 'task'; el.dataset.id = t.id; el.draggable = true;
-    const ic = { Video: 'video', Archives: 'archive', Programs: 'app', Music: 'music' }[t.category] || 'file';
+    const { cat, ic } = fileKind(t);
     el.innerHTML = `
       <div class="task-main" tabindex="0" role="button" aria-expanded="false">
         <input type="checkbox" class="task-check" aria-label="Select download">
-        <div class="ficon" data-cat="${esc(t.category)}">${icon(ic)}</div>
+        <div class="ficon" data-cat="${esc(cat)}">${icon(ic)}</div>
         <div class="tbody">
           <div class="title-row">
             <span class="fname" title="${esc(t.name)}">${esc(t.name)}</span>
@@ -166,8 +182,8 @@
         <div class="actions"></div>
       </div>
       <div class="details"><div></div></div>`;
-    const card = { el, open: false, actionsKey: '', refs: {
-      main: $('.task-main', el), check: $('.task-check', el), fname: $('.fname', el), status: $('.status', el), bar: $('.bar>i', el), segs: $$('.segments span', el),
+    const card = { el, open: false, actionsKey: '', iconKey: `${cat}:${ic}`, refs: {
+      main: $('.task-main', el), check: $('.task-check', el), ficon: $('.ficon', el), fname: $('.fname', el), status: $('.status', el), bar: $('.bar>i', el), segs: $$('.segments span', el),
       actions: $('.actions', el), size: $('[data-r=size]', el), pct: $('[data-r=pct]', el), speed: $('[data-r=speed]', el),
       eta: $('[data-r=eta]', el), sched: $('[data-r=sched]', el), err: $('[data-r=err]', el), details: $('.details>div', el)
     } };
@@ -184,7 +200,7 @@
     if (t.status === 'seeding') h += b('pause', 'pause', 'Stop seeding');
     if (t.status === 'paused') h += b('resume', 'play', 'Resume');
     if (t.status === 'failed') h += b('retry', 'retry', 'Retry');
-    if (t.status === 'expired') h += b('refresh', 'link', 'Refresh link');
+    if ((t.type === 'http' || !t.type) && ['expired', 'failed', 'paused'].includes(t.status)) h += b('refresh', 'link', 'Refresh Link');
     if (t.status === 'completed' || t.status === 'seeding') {
       h += isMediaFile(t) ? b('openfile', 'play', 'Play') : b('openfile', 'external', 'Open');
     }
@@ -199,6 +215,12 @@
     card.el.dataset.status = t.status;
     card.el.dataset.scheduled = isScheduled ? '1' : '';
     if (r.fname && r.fname.textContent !== t.name) { r.fname.textContent = t.name; r.fname.title = t.name; }
+    const fk = fileKind(t), fkKey = `${fk.cat}:${fk.ic}`;
+    if (r.ficon && card.iconKey !== fkKey) {
+      r.ficon.dataset.cat = fk.cat;
+      r.ficon.innerHTML = icon(fk.ic);
+      card.iconKey = fkKey;
+    }
     r.status.textContent = isScheduled ? (mode === 'day' ? 'Day Queue' : mode === 'night' ? 'Night Queue' : 'Scheduled')
       : t.status === 'reconnecting' ? 'Reconnecting…'
       : t.status === 'expired' ? 'Link expired' : t.status[0].toUpperCase() + t.status.slice(1);
@@ -239,6 +261,7 @@
     card.refs.details.innerHTML = `<div class="details-inner">
       <dl class="kv">
         <dt>${torrent ? 'Info-hash' : 'URL'}</dt><dd data-d="src"></dd>
+        <dt data-d="mirrorRow" hidden>Active mirror</dt><dd data-d="mirror" hidden></dd>
         <dt>Save path</dt><dd>${esc(t.savePath)}</dd>
         <dt>Added</dt><dd>${new Date(t.addedAt).toLocaleString()}</dd>
         <dt data-d="schedRow" hidden>Schedule</dt><dd data-d="sched" hidden></dd>
@@ -284,6 +307,19 @@
     if (card.detailsKey !== `${done}:${segs.length}:${pkts.length}`) buildDetails(card, t);
     const d = card.refs.details, set = (k, v) => { const n = $(`[data-d=${k}]`, d); if (n) n.textContent = v; };
     set('src', t.type === 'torrent' || t.type === 'magnet' ? t.infoHash : t.url);
+    const mirrorRow = $('[data-d=mirrorRow]', d), mirrorVal = $('[data-d=mirror]', d);
+    if (mirrorRow && mirrorVal) {
+      const mirrors = Array.isArray(t.mirrorUrls) ? t.mirrorUrls : [];
+      const hasMirrors = !t.type || t.type === 'http' ? mirrors.length > 0 : false;
+      mirrorRow.hidden = mirrorVal.hidden = !hasMirrors;
+      if (hasMirrors) {
+        const activeSrc = t.activeMirror || t.url;
+        const allSources = [t.url, ...mirrors];
+        const idx = allSources.findIndex(u => u && u.toLowerCase() === activeSrc.toLowerCase());
+        const label = idx >= 0 ? `Source ${idx + 1}/${allSources.length}` : `1 + ${mirrors.length} mirrors`;
+        mirrorVal.textContent = `${host(activeSrc)} (${label})`;
+      }
+    }
     set('peers', `${t.seeds} / ${t.peers}`);
     set('up', `${bytes(t.uploaded)} (ratio ${(t.size ? t.uploaded / t.size : 0).toFixed(2)})`);
     const schedParts = [];
@@ -469,10 +505,7 @@
       if (await ask('#dlgDelete') === 'ok') run(Backend.RemoveDownload(id, $('#delFiles').checked));
     }
     if (act === 'refresh') {
-      $('#refreshUrl').value = t.url;
-      const answer = await ask('#dlgRefresh'), url = normalizeUrl($('#refreshUrl').value);
-      if (answer === 'ok' && /^https?:\/\//i.test(url)) run(Backend.RefreshLink(id, url));
-      else if (answer === 'ok') toast('Link not updated', 'Enter an http or https URL.');
+      openRefreshLinkDialog(t);
     }
     if (act === 'verify') {
       const out = $('[data-d=verdict]', el), algo = $('[data-d=algo]', el).value, expected = $('[data-d=expected]', el).value;
@@ -503,6 +536,44 @@
   $('#conflictName').addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); $('#dlgDuplicateConflict').close('rename'); }
   });
+
+  let refreshTargetId = '';
+  function openRefreshLinkDialog(t) {
+    refreshTargetId = t.id;
+    $('#inRefreshLinkURL').value = t.url || '';
+    const errEl = $('#refreshLinkError');
+    errEl.hidden = true; errEl.textContent = '';
+    $('#btnRefreshLink').disabled = false;
+    $('#btnRefreshLink').textContent = 'Verify & Resume';
+    $('#dlgRefreshLink').showModal();
+    $('#inRefreshLinkURL').focus();
+    $('#inRefreshLinkURL').select();
+  }
+  $('#formRefreshLink').onsubmit = async e => {
+    e.preventDefault();
+    const url = normalizeUrl($('#inRefreshLinkURL').value);
+    const errEl = $('#refreshLinkError');
+    if (!/^https?:\/\//i.test(url)) {
+      errEl.textContent = 'Enter a valid http or https URL.';
+      errEl.hidden = false;
+      return;
+    }
+    errEl.hidden = true;
+    const btn = $('#btnRefreshLink');
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
+    try {
+      await Backend.RefreshTaskURL(refreshTargetId, url);
+      $('#dlgRefreshLink').close();
+      toast('Link refreshed', 'Download verified and resumed.');
+    } catch (err) {
+      errEl.textContent = String(err);
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Verify & Resume';
+    }
+  };
 
   function toast(title, message, actions = [], ms = 4500) {
     const box = $('#toasts'), el = document.createElement('div');
@@ -940,7 +1011,11 @@
     } else {
       const url = normalizeUrl($('#inUrl').value), type = sourceType(url);
       if (!torrent && !type) return showError('Enter an http, https or magnet link, or choose a .torrent file.');
-      const req = { ...common, url, name: $('#inName').value.trim().replace(/[\\/]/g, '_') };
+      const mirrorUrls = ($('#inMirrors')?.value || '')
+        .split(/\r?\n/)
+        .map(s => normalizeUrl(s))
+        .filter(u => /^https?:\/\//i.test(u));
+      const req = { ...common, url, name: $('#inName').value.trim().replace(/[\\/]/g, '_'), mirrorUrls };
       if (torrent || type !== 'http') {
         if (!inspected) return showError('Still reading the file list. Try again in a moment.');
         const files = selected();

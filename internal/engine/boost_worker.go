@@ -129,13 +129,32 @@ func (p *boostPool) release(c *boostChunk) {
 }
 
 func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateLimiter, hooks HTTPHooks) error {
-	probe, err := probeHTTP(ctx, d.URL, d.HeadersRaw, d.Cookies)
+	startURL := d.URL
+	if d.ActiveMirror != "" {
+		startURL = d.ActiveMirror
+	}
+	mirrors := newMirrorSelector(startURL, d.MirrorURLs, d.Size, d.HeadersRaw, d.Cookies, hooks.OnMirrorSwitch)
+	activeURL, _ := mirrors.current()
+
+	probe, err := probeHTTP(ctx, activeURL, d.HeadersRaw, d.Cookies)
+	if err != nil && isTransientDisconnect(err) && mirrors.hasMore() {
+		if switchedURL, ok := mirrors.recordFailureAndMaybeSwitch(ctx, false, 1); ok {
+			activeURL = switchedURL
+			probe, err = probeHTTP(ctx, activeURL, d.HeadersRaw, d.Cookies)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if !probe.AcceptRanges || probe.Size <= 0 {
+		d.ActiveMirror = activeURL
 		return runHTTPDownload(ctx, d, 1, limiter, hooks)
 	}
+	mirrors.mu.Lock()
+	if mirrors.expectedSize <= 0 && probe.Size > 0 {
+		mirrors.expectedSize = probe.Size
+	}
+	mirrors.mu.Unlock()
 
 	resolvedName := resolveNameFromProbe(d.Name, probe)
 	if resolvedName != "" && resolvedName != d.Name {
@@ -243,8 +262,10 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 						}
 					}
 
-					err := downloadBoostChunk(boostCtx, d, f, pool, chunk, probe.Size, logicalSegs, limiter, hooks.OnProgress, &writeBuf, readBuf)
+					srcURL, isPrimary := mirrors.current()
+					err := downloadBoostChunk(boostCtx, srcURL, isPrimary, mirrors.hasMore(), d, f, pool, chunk, probe.Size, logicalSegs, limiter, hooks.OnProgress, &writeBuf, readBuf)
 					if err == nil {
+						mirrors.recordSuccess()
 						chunkDone = true
 						break
 					}
@@ -264,6 +285,19 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 						setErr(err)
 						cancelBoost()
 						return
+					}
+					threshold := 2
+					if errors.Is(err, errSegmentStalled) {
+						threshold = 1
+					}
+					if _, switched := mirrors.recordFailureAndMaybeSwitch(boostCtx, true, threshold); switched {
+						if hooks.OnReconnect != nil {
+							hooks.OnReconnect(attempt+1, "Switched to mirror")
+						}
+						if attempt > 0 {
+							attempt--
+						}
+						continue
 					}
 					if attempt == len(reconnectBackoffs)-1 {
 						pool.release(chunk)
@@ -327,6 +361,8 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 		}
 		d.Segments = segs
 		d.Packets = pkts
+		curURL, _ := mirrors.current()
+		d.ActiveMirror = curURL
 		return runHTTPDownload(ctx, d, 2, limiter, hooks)
 	}
 	if firstErr != nil {
@@ -345,6 +381,9 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 
 func downloadBoostChunk(
 	ctx context.Context,
+	srcURL string,
+	isPrimary bool,
+	hasMirrors bool,
 	d *types.Download,
 	f *os.File,
 	pool *boostPool,
@@ -366,7 +405,7 @@ func downloadBoostChunk(
 	})
 	defer watchdog.Stop()
 
-	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, d.URL, nil)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, srcURL, nil)
 	if err != nil {
 		return err
 	}
@@ -382,7 +421,7 @@ func downloadBoostChunk(
 	}
 
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", startPos, endPos))
-	if d.ETag != "" {
+	if isPrimary && d.ETag != "" {
 		req.Header.Set("If-Range", d.ETag)
 	}
 
@@ -398,7 +437,13 @@ func downloadBoostChunk(
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
 		return &LinkExpiredError{Code: resp.StatusCode}
 	}
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		if hasMirrors {
+			return &httpStatusError{Code: resp.StatusCode, Status: resp.Status}
+		}
+		return errBoostFallback
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return errBoostFallback
 	}
 	if resp.StatusCode >= 400 {

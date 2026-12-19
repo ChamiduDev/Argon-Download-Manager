@@ -150,6 +150,10 @@ export function RefreshLink(arg1, arg2) {
   return window['go']['app']['App']['RefreshLink'](arg1, arg2);
 }
 
+export function RefreshTaskURL(arg1, arg2) {
+  return window['go']['app']['App']['RefreshTaskURL'](arg1, arg2);
+}
+
 export function RemoveDownload(arg1, arg2) {
   return window['go']['app']['App']['RemoveDownload'](arg1, arg2);
 }

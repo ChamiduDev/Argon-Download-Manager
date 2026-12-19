@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS downloads (
 	priority       INTEGER NOT NULL,
 	name           TEXT NOT NULL,
 	url            TEXT NOT NULL,
+	mirror_urls    TEXT NOT NULL DEFAULT '[]',
 	type           TEXT NOT NULL,
 	category       TEXT NOT NULL,
 	size           INTEGER NOT NULL,
@@ -126,5 +127,6 @@ CREATE TABLE IF NOT EXISTS bandwidth_usage (
 	}
 	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN segment_count INTEGER NOT NULL DEFAULT 8;`)
 	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN schedule_mode TEXT NOT NULL DEFAULT 'none';`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN mirror_urls TEXT NOT NULL DEFAULT '[]';`)
 	return nil
 }
