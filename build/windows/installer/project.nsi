@@ -49,6 +49,7 @@ VIAddVersionKey "ProductName"     "${INFO_PRODUCTNAME}"
 ManifestDPIAware true
 
 !include "MUI.nsh"
+!include "FileFunc.nsh"
 
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
@@ -61,6 +62,8 @@ ManifestDPIAware true
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXECUTABLE}"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Argon Download Manager"
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
 
 !insertmacro MUI_UNPAGE_INSTFILES # Uinstalling page
@@ -86,6 +89,16 @@ ShowInstDetails show # This will always show the installation details.
 
 Function .onInit
    !insertmacro wails.checkArchitecture
+FunctionEnd
+
+Function .onInstSuccess
+   ${GetParameters} $0
+   ClearErrors
+   ${GetOptions} $0 "/AUTOSTART" $1
+   IfErrors done_autostart
+   IfSilent 0 done_autostart
+      Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+   done_autostart:
 FunctionEnd
 
 Section "Argon Download Manager (Required)" SecMain

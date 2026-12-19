@@ -7,13 +7,14 @@ import (
 
 // Download status constants matching the frontend contract.
 const (
-	StatusQueued      = "queued"
-	StatusDownloading = "downloading"
-	StatusPaused      = "paused"
-	StatusCompleted   = "completed"
-	StatusSeeding     = "seeding"
-	StatusFailed      = "failed"
-	StatusExpired     = "expired"
+	StatusQueued       = "queued"
+	StatusDownloading  = "downloading"
+	StatusReconnecting = "reconnecting"
+	StatusPaused       = "paused"
+	StatusCompleted    = "completed"
+	StatusSeeding      = "seeding"
+	StatusFailed       = "failed"
+	StatusExpired      = "expired"
 )
 
 // Download type constants.

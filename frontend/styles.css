@@ -115,7 +115,7 @@ h2{font-size:15px;letter-spacing:-.01em}
 .source{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .status{margin-left:auto;font-size:11px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap;--c:var(--muted);color:var(--c);background:color-mix(in srgb,var(--c) 14%,transparent)}
 [data-status=downloading]{--s:var(--accent)} [data-status=completed],[data-status=seeding]{--s:var(--green)}
-[data-status=paused]{--s:var(--amber)} [data-status=failed],[data-status=expired]{--s:var(--red)} [data-status=queued]{--s:var(--muted)}
+[data-status=paused],[data-status=reconnecting]{--s:var(--amber)} [data-status=failed],[data-status=expired]{--s:var(--red)} [data-status=queued]{--s:var(--muted)}
 [data-scheduled="1"]{--s:var(--violet)}
 .task .status{--c:var(--s)}
 .bar{height:6px;border-radius:99px;background:var(--track);overflow:hidden}
@@ -244,7 +244,10 @@ input[type=color]{width:42px;height:32px;padding:2px;border:1px solid var(--bord
 .bw-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .bw-card{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
 .bw-card b{font-size:15px}
-.bw-chart{width:100%;height:180px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;display:block}
+.bw-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;min-height:20px}
+.bw-readout{color:var(--text);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bw-chart-wrap{position:relative;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);overflow:hidden}
+.bw-chart{width:100%;height:190px;display:block;cursor:crosshair}
 .bulk-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
 .task-check{display:none;width:16px;height:16px;align-self:center;flex:none;cursor:pointer}
 body.select-mode .task-check{display:block}

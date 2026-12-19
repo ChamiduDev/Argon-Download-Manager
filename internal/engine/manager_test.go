@@ -344,3 +344,131 @@ func TestBoostSpeedDownloadAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPReconnectPreservesProgress(t *testing.T) {
+	// Speed up backoffs for unit test.
+	origBackoffs := reconnectBackoffs
+	reconnectBackoffs = []time.Duration{0, 20 * time.Millisecond, 40 * time.Millisecond}
+	defer func() { reconnectBackoffs = origBackoffs }()
+
+	payload := bytes.Repeat([]byte("ReconnectPayload-0123456789ABCDE"), 2048) // 64 KB
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	var drops int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"reconn-v1"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rng := r.Header.Get("Range")
+		if strings.HasPrefix(rng, "bytes=") {
+			parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			// Drop connection mid-stream on first range request after writing half.
+			if r.Header.Get("Range") != "bytes=0-0" && drops == 0 {
+				drops = 1
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+				w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+				w.WriteHeader(http.StatusPartialContent)
+				half := start + (end-start+1)/2
+				_, _ = w.Write(payload[start:half])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				return // closes early -> unexpected EOF!
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/reconn.bin", Dir: tmpDir, Segments: 1}}); err != nil {
+		t.Fatalf("add download failed: %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	var dlID string
+	for time.Now().Before(deadline) {
+		var done bool
+		for _, d := range mgr.ListDownloads() {
+			if d.Name == "reconn.bin" {
+				dlID = d.ID
+				done = d.Status == types.StatusCompleted
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	chk, err := mgr.VerifyChecksum(dlID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("expected clean SHA-256 after mid-stream reconnect, got %+v err=%v", chk, err)
+	}
+
+	// Verify Boost mode also recovers cleanly from a mid-stream drop without resetting progress.
+	drops = 0
+	if err := mgr.SetBoostSpeed(true); err != nil {
+		t.Fatalf("SetBoostSpeed(true) failed: %v", err)
+	}
+	if _, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/reconn-boost.bin", Dir: tmpDir}}); err != nil {
+		t.Fatalf("add boost reconnect download failed: %v", err)
+	}
+	deadline2 := time.Now().Add(10 * time.Second)
+	var boostID string
+	for time.Now().Before(deadline2) {
+		var done bool
+		for _, d := range mgr.ListDownloads() {
+			if d.Name == "reconn-boost.bin" {
+				boostID = d.ID
+				done = d.Status == types.StatusCompleted
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	chk2, err := mgr.VerifyChecksum(boostID, "sha256", expectedHash)
+	if err != nil || chk2.Match == nil || !*chk2.Match {
+		t.Fatalf("expected clean SHA-256 after Boost mid-stream reconnect, got %+v err=%v", chk2, err)
+	}
+}

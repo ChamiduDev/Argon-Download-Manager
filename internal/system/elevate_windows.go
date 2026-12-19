@@ -15,11 +15,12 @@ func launchInstaller(exePath string) error {
 		return err
 	}
 	dirPtr, _ := windows.UTF16PtrFromString(filepath.Dir(exePath))
+	argsPtr, _ := windows.UTF16PtrFromString("/S /AUTOSTART")
 	openPtr, _ := windows.UTF16PtrFromString("open")
 
-	if err := windows.ShellExecute(0, openPtr, filePtr, nil, dirPtr, windows.SW_SHOWNORMAL); err != nil {
+	if err := windows.ShellExecute(0, openPtr, filePtr, argsPtr, dirPtr, windows.SW_SHOWNORMAL); err != nil {
 		runasPtr, _ := windows.UTF16PtrFromString("runas")
-		return windows.ShellExecute(0, runasPtr, filePtr, nil, dirPtr, windows.SW_SHOWNORMAL)
+		return windows.ShellExecute(0, runasPtr, filePtr, argsPtr, dirPtr, windows.SW_SHOWNORMAL)
 	}
 	return nil
 }
