@@ -5,7 +5,7 @@
   const METHODS = [
     'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetBoostSpeed', 'SetBoostSpeed', 'GetSystemAccentColor', 'GetExtensionStatus',
     'InspectSource', 'AddDownloads', 'PauseDownload', 'ResumeDownload', 'PauseAll', 'ResumeAll',
-    'RetryDownload', 'RefreshLink', 'RemoveDownload', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
+    'RetryDownload', 'RefreshLink', 'RemoveDownload', 'RemoveDownloads', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
     'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64',
     'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate',

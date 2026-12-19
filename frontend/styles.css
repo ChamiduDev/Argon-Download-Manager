@@ -245,6 +245,10 @@ input[type=color]{width:42px;height:32px;padding:2px;border:1px solid var(--bord
 .bw-card{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
 .bw-card b{font-size:15px}
 .bw-chart{width:100%;height:180px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;display:block}
+.bulk-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
+.task-check{display:none;width:16px;height:16px;align-self:center;flex:none;cursor:pointer}
+body.select-mode .task-check{display:block}
+#btnSelectMode.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .dot.ok{background:var(--green);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 25%,transparent)}
 

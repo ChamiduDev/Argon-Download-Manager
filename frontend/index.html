@@ -69,6 +69,14 @@
         <span data-icon="search"></span>
         <input id="searchInput" type="search" placeholder="Search downloads…" autocomplete="off">
       </label>
+      <button type="button" class="btn small" id="btnSelectMode">Select</button>
+    </div>
+    <div class="bulk-bar" id="bulkBar" hidden>
+      <span class="num muted" id="selCount">0 selected</span>
+      <div class="spacer"></div>
+      <button type="button" class="btn small" id="btnSelectAll">Select All</button>
+      <button type="button" class="btn small" id="btnClearSelect">Clear</button>
+      <button type="button" class="btn danger small" id="btnBulkDelete" disabled>Delete Selected</button>
     </div>
     <div id="list"></div>
     <div class="empty" id="empty" hidden>
@@ -207,6 +215,7 @@
             <select name="duplicate"><option value="rename">Rename</option><option value="overwrite">Overwrite</option><option value="ask">Ask</option></select>
           </label>
           <label class="switch"><span>Auto-categorize into subfolders <small>Video, Archives, Programs, …</small></span><input type="checkbox" name="categorize"><i></i></label>
+          <label class="switch"><span>Confirm before starting extension downloads <small>Choose custom save path or cancel each link</small></span><input type="checkbox" name="confirmBeforeDownload"><i></i></label>
           <label class="switch"><span>Boost Speed Mode <small>Adaptive segments, buffered I/O &amp; dynamic splitting</small></span><input type="checkbox" name="boostSpeed"><i></i></label>
         </section>
         <section data-pane="bandwidth" hidden>
@@ -330,6 +339,55 @@
       <button class="btn" value="skip">Skip</button>
       <button class="btn" value="overwrite">Overwrite</button>
       <button class="btn primary" value="rename">Rename</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Duplicate Conflict (Rename / Replace) -->
+<dialog id="dlgDuplicateConflict" class="modal">
+  <form id="formDuplicateConflict" method="dialog">
+    <div class="modal-head">
+      <h2>Duplicate Download</h2>
+      <button type="button" class="icon-btn" value="cancel" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+    <div class="modal-body">
+      <p class="muted break" id="conflictSummary"></p>
+      <label class="field">Save as (for Rename)
+        <input id="conflictName" type="text">
+      </label>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" value="cancel" data-close>Cancel</button>
+      <button type="submit" class="btn danger" value="replace">Replace Existing</button>
+      <button type="submit" class="btn primary" value="rename">Rename &amp; Download</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Confirm extension download -->
+<dialog id="dlgConfirmDownload" class="modal">
+  <form id="formConfirmDownload" method="dialog">
+    <div class="modal-head">
+      <h2>Confirm Download</h2>
+      <button type="button" class="icon-btn" value="cancel" data-close data-icon="x" aria-label="Close"></button>
+    </div>
+    <div class="modal-body">
+      <label class="field">URL
+        <input id="confirmUrl" type="text" readonly>
+      </label>
+      <label class="field"><span>File name <span class="muted">(optional)</span></span>
+        <input id="confirmName" type="text" placeholder="Auto-detect from source">
+      </label>
+      <label class="field">Save to
+        <div class="inline">
+          <input id="confirmDir" type="text">
+          <button type="button" class="btn" id="btnConfirmBrowse">Browse…</button>
+        </div>
+      </label>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" value="cancel" data-close>Cancel</button>
+      <button type="submit" class="btn primary" value="ok">Start Download</button>
     </div>
   </form>
 </dialog>

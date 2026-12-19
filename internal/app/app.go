@@ -107,25 +107,59 @@ func (a *App) Startup(ctx context.Context) {
 	a.mgr.StartLoops()
 
 	a.extSrv = system.NewExtensionServer(func(reqs []types.Request) (types.AddResult, error) {
-		if !a.mgr.Settings().SyncCookies {
-			for i := range reqs {
-				reqs[i].Cookies = ""
-				if reqs[i].Headers != "" {
-					var filtered []string
-					for _, line := range strings.Split(reqs[i].Headers, "\n") {
+		cfg := a.mgr.Settings()
+		var direct []types.Request
+		handled := 0
+
+		for _, r := range reqs {
+			if !cfg.SyncCookies {
+				r.Cookies = ""
+				if r.Headers != "" {
+					var kept []string
+					for _, line := range strings.Split(r.Headers, "\n") {
 						if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "cookie:") {
-							filtered = append(filtered, line)
+							kept = append(kept, line)
 						}
 					}
-					reqs[i].Headers = strings.Join(filtered, "\n")
+					r.Headers = strings.Join(kept, "\n")
 				}
 			}
+			if r.Dir == "" {
+				r.Dir = cfg.SaveDir
+			}
+
+			if conflict, hasConflict := a.mgr.CheckConflict(r); hasConflict && r.OnDuplicate == "" {
+				if a.ctx != nil {
+					a.RestoreWindow()
+					runtime.EventsEmit(a.ctx, "download:conflict", conflict)
+				}
+				handled++
+				continue
+			}
+
+			if cfg.ConfirmBeforeDownload && a.ctx != nil {
+				a.RestoreWindow()
+				runtime.EventsEmit(a.ctx, "download:confirm", r)
+				handled++
+				continue
+			}
+
+			direct = append(direct, r)
 		}
-		res, err := a.mgr.AddDownloads(reqs)
-		if err == nil && res.Added > 0 && a.hiddenToTray.Load() {
-			a.RestoreWindow()
+
+		var res types.AddResult
+		if len(direct) > 0 {
+			var err error
+			res, err = a.mgr.AddDownloads(direct)
+			if err != nil {
+				return res, err
+			}
+			if res.Added > 0 && a.hiddenToTray.Load() {
+				a.RestoreWindow()
+			}
 		}
-		return res, err
+		res.Added += handled
+		return res, nil
 	})
 	a.extSrv.Start(cfg.ExtPort)
 
@@ -492,6 +526,10 @@ func (a *App) RefreshLink(id, url string) error {
 
 func (a *App) RemoveDownload(id string, deleteFiles bool) error {
 	return a.mgr.RemoveDownload(id, deleteFiles)
+}
+
+func (a *App) RemoveDownloads(ids []string, deleteFiles bool) error {
+	return a.mgr.RemoveDownloads(ids, deleteFiles)
 }
 
 func (a *App) PrioritizeDownload(id, direction string) error {

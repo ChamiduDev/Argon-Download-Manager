@@ -3,27 +3,36 @@
 const DEFAULTS = {
   port: 6800,
   autoCatch: true,
-  catchImages: true,
+  mediaSniffer: false,
   minSizeMB: 0,
   bypassDomains: []
 };
 
 const MENU_ID = 'argon-download-link';
+const MENU_FORCE_ID = 'argon-download-force';
+const EXTENSION_START_MS = Date.now();
+
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)(\?|#|$)/i;
+const DEV_EXT_RE = /\.(tsx?|jsx?|mjs|cjs|map|css|scss|less|sass|woff2?|ttf|eot|wasm)(\?|#|$)/i;
 const MEDIA_RE = /\.(mp4|webm|m3u8)(\?|#|$)/i;
 
-const tabMedia = new Map(); // tabId -> Map(url -> { url, ext, referer, ts })
+const tabMedia = new Map();   // tabId -> Map(url -> { url, ext, name, referer, ts })
+const recentSent = new Map(); // idempotencyKey -> timestamp
+let mediaSnifferEnabled = false;
 
 async function getConfig() {
   const stored = await chrome.storage.local.get(DEFAULTS);
+  mediaSnifferEnabled = Boolean(stored.mediaSniffer);
   return {
     port: Number(stored.port) || 6800,
     autoCatch: Boolean(stored.autoCatch),
-    catchImages: Boolean(stored.catchImages),
+    mediaSniffer: mediaSnifferEnabled,
     minSizeMB: Math.max(0, Number(stored.minSizeMB) || 0),
     bypassDomains: Array.isArray(stored.bypassDomains) ? stored.bypassDomains : []
   };
 }
+
+getConfig();
 
 function normalizeUrl(raw) {
   const s = String(raw || '').trim();
@@ -49,13 +58,31 @@ function filenameFromUrl(raw) {
       if (/^(jpe?g|png|webp|gif|avif|svg|bmp|mp4|webm)$/.test(fmt)) {
         seg = `${seg}.${fmt === 'jpeg' ? 'jpg' : fmt}`;
       } else {
-        // Leave empty so the Argon backend resolves the true extension from Content-Disposition / Content-Type.
         return '';
       }
     }
     return seg;
   } catch (e) {
     return '';
+  }
+}
+
+function isLocalOrLan(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (!host) return true;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0' || host.endsWith('.local')) {
+      return true;
+    }
+    const parts = host.split('.').map(Number);
+    if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      if (parts[0] === 10 || parts[0] === 127) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    }
+    return false;
+  } catch (e) {
+    return false;
   }
 }
 
@@ -69,6 +96,16 @@ function isBypassed(url, bypassDomains) {
   } catch (e) {
     return false;
   }
+}
+
+function checkIdempotency(key) {
+  const now = Date.now();
+  for (const [k, ts] of recentSent) {
+    if (now - ts > 60000) recentSent.delete(k);
+  }
+  if (recentSent.has(key)) return false;
+  recentSent.set(key, now);
+  return true;
 }
 
 async function checkHealth() {
@@ -100,7 +137,7 @@ async function getCookiesFor(url) {
   }
 }
 
-async function sendToArgon({ url, name = '', referer = '' }) {
+async function sendToArgon({ url, name = '', referer = '', force = false }) {
   const norm = normalizeUrl(url);
   if (!norm) return { ok: false, error: 'Unsupported or invalid URL' };
 
@@ -119,7 +156,8 @@ async function sendToArgon({ url, name = '', referer = '' }) {
         url: norm,
         name: name || '',
         headers,
-        cookies
+        cookies,
+        force
       })
     });
     if (!res.ok) {
@@ -140,6 +178,11 @@ function setupContextMenu() {
       title: 'Download with Argon Download Manager',
       contexts: ['link', 'image', 'video', 'audio']
     });
+    chrome.contextMenus.create({
+      id: MENU_FORCE_ID,
+      title: 'Download with Argon (Force)',
+      contexts: ['link', 'image', 'video', 'audio', 'page']
+    });
   });
 }
 
@@ -153,32 +196,47 @@ chrome.runtime.onStartup.addListener(() => {
   checkHealth();
 });
 
-chrome.storage.onChanged.addListener(() => {
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.mediaSniffer) {
+    mediaSnifferEnabled = Boolean(changes.mediaSniffer.newValue);
+    if (!mediaSnifferEnabled) tabMedia.clear();
+  }
   checkHealth();
 });
 
 setInterval(checkHealth, 15000);
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== MENU_ID) return;
-  const targetUrl = info.srcUrl || info.linkUrl || '';
+  if (info.menuItemId !== MENU_ID && info.menuItemId !== MENU_FORCE_ID) return;
+  const force = info.menuItemId === MENU_FORCE_ID;
+  const targetUrl = info.srcUrl || info.linkUrl || (force ? info.pageUrl : '') || '';
   if (!targetUrl) return;
-  if (/^(blob|data):/i.test(targetUrl)) {
-    console.info('[Argon] Skipping non-HTTP(S) context menu URL:', targetUrl.slice(0, 32));
+  if (/^(blob|data|chrome|chrome-extension|edge|about):/i.test(targetUrl)) {
     return;
   }
   await sendToArgon({
     url: targetUrl,
     name: filenameFromUrl(targetUrl),
-    referer: info.pageUrl || (tab && tab.url) || ''
+    referer: info.pageUrl || (tab && tab.url) || '',
+    force
   });
 });
 
 chrome.downloads.onCreated.addListener(async (item) => {
+  // Strictly intercept brand-new active downloads only; never historical items.
+  if (!item || item.state !== 'in_progress') return;
+
+  const startedMs = item.startTime ? Date.parse(item.startTime) : 0;
+  const nowMs = Date.now();
+  if (!startedMs || (nowMs - startedMs) > 10000 || startedMs < (EXTENSION_START_MS - 5000)) {
+    return;
+  }
+
   const cfg = await getConfig();
   if (!cfg.autoCatch) return;
 
   const rawUrl = item.finalUrl || item.url || '';
+  if (/^(chrome|chrome-extension|edge|about):/i.test(rawUrl)) return;
   if (/^(blob|data):/i.test(rawUrl)) {
     await chrome.storage.local.set({
       lastNotice: 'Browser-generated blob/data download kept in browser (direct URL unavailable).'
@@ -188,26 +246,32 @@ chrome.downloads.onCreated.addListener(async (item) => {
 
   const url = normalizeUrl(rawUrl);
   if (!url) return;
-  if (isBypassed(url, cfg.bypassDomains)) return;
+  if (isLocalOrLan(url) || isBypassed(url, cfg.bypassDomains)) return;
 
   let filename = '';
   if (item.filename) {
     filename = item.filename.split(/[\\/]/).pop() || '';
   }
-  if (!cfg.catchImages && (IMAGE_RE.test(url) || IMAGE_RE.test(filename))) {
-    return;
-  }
+
+  // Never auto-capture images or dev/source files (use context menu if needed).
+  if (IMAGE_RE.test(url) || IMAGE_RE.test(filename)) return;
+  if (DEV_EXT_RE.test(url) || DEV_EXT_RE.test(filename)) return;
 
   const minBytes = cfg.minSizeMB * 1024 * 1024;
   if (minBytes > 0 && item.fileSize > 0 && item.fileSize < minBytes) return;
 
   let referer = item.referrer || '';
-  if (!referer) {
-    try {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (tab && tab.url && /^https?:\/\//i.test(tab.url)) referer = tab.url;
-    } catch (e) {}
-  }
+  let tabId = 0;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab) {
+      tabId = tab.id || 0;
+      if (!referer && tab.url && /^https?:\/\//i.test(tab.url)) referer = tab.url;
+    }
+  } catch (e) {}
+
+  const idempKey = `${url}|${tabId}|${Math.floor(startedMs / 15000)}`;
+  if (!checkIdempotency(idempKey)) return;
 
   const res = await sendToArgon({ url, name: filename || filenameFromUrl(url), referer });
   if (res.ok) {
@@ -218,9 +282,10 @@ chrome.downloads.onCreated.addListener(async (item) => {
   }
 });
 
-/* ---------- Page Media Sniffer (.mp4, .webm, .m3u8) ---------- */
+/* ---------- Opt-In Page Media Detector (.mp4, .webm, .m3u8) ---------- */
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
+    if (!mediaSnifferEnabled) return;
     if (details.tabId < 0 || !/^https?:\/\//i.test(details.url)) return;
     const m = MEDIA_RE.exec(details.url);
     if (!m) return;
@@ -258,19 +323,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg && msg.type === 'SEND_URL') {
-    sendToArgon({ url: msg.url, name: msg.name || '', referer: msg.referer || '' }).then(sendResponse);
+    sendToArgon({ url: msg.url, name: msg.name || '', referer: msg.referer || '', force: Boolean(msg.force) }).then(sendResponse);
     return true;
   }
   if (msg && msg.type === 'GET_TAB_MEDIA') {
+    if (!mediaSnifferEnabled) {
+      chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
+        sendResponse({ media: [], pageUrl: (tab && tab.url) || '', enabled: false });
+      });
+      return true;
+    }
     chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
       if (!tab) {
-        sendResponse({ media: [], pageUrl: '' });
+        sendResponse({ media: [], pageUrl: '', enabled: true });
         return;
       }
       const list = tabMedia.has(tab.id) ? [...tabMedia.get(tab.id).values()] : [];
       sendResponse({
         media: list,
-        pageUrl: tab.url || ''
+        pageUrl: tab.url || '',
+        enabled: true
       });
     });
     return true;

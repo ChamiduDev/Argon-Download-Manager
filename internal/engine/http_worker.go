@@ -190,6 +190,9 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 			}
 		}
 	}
+	if size < 0 {
+		size = 0
+	}
 	return HTTPProbe{
 		Size:            size,
 		AcceptRanges:    acceptRanges,

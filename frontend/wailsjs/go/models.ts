@@ -48,6 +48,46 @@ export namespace system {
 
 export namespace types {
 	
+	export class DuplicateConflict {
+	    request: Request;
+	    existingId: string;
+	    existingName: string;
+	    existingPath: string;
+	    suggestedName: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DuplicateConflict(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.request = this.convertValues(source["request"], Request);
+	        this.existingId = source["existingId"];
+	        this.existingName = source["existingName"];
+	        this.existingPath = source["existingPath"];
+	        this.suggestedName = source["suggestedName"];
+	        this.reason = source["reason"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Request {
 	    url: string;
 	    name: string;
@@ -64,6 +104,7 @@ export namespace types {
 	    scheduleMode: string;
 	    scheduleAt: number;
 	    scheduleStop: number;
+	    force: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Request(source);
@@ -86,11 +127,13 @@ export namespace types {
 	        this.scheduleMode = source["scheduleMode"];
 	        this.scheduleAt = source["scheduleAt"];
 	        this.scheduleStop = source["scheduleStop"];
+	        this.force = source["force"];
 	    }
 	}
 	export class AddResult {
 	    added: number;
 	    duplicates: Request[];
+	    conflicts?: DuplicateConflict[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AddResult(source);
@@ -100,6 +143,7 @@ export namespace types {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.added = source["added"];
 	        this.duplicates = this.convertValues(source["duplicates"], Request);
+	        this.conflicts = this.convertValues(source["conflicts"], DuplicateConflict);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -306,6 +350,7 @@ export namespace types {
 		    return a;
 		}
 	}
+	
 	export class ExtensionStatus {
 	    connected: boolean;
 	    port: number;
@@ -419,6 +464,7 @@ export namespace types {
 	    launchAtStartup: boolean;
 	    boostSpeed: boolean;
 	    syncCookies: boolean;
+	    confirmBeforeDownload: boolean;
 	    autoThrottle: boolean;
 	    throttleLimitKBps: number;
 	    dataCapGB: number;
@@ -460,6 +506,7 @@ export namespace types {
 	        this.launchAtStartup = source["launchAtStartup"];
 	        this.boostSpeed = source["boostSpeed"];
 	        this.syncCookies = source["syncCookies"];
+	        this.confirmBeforeDownload = source["confirmBeforeDownload"];
 	        this.autoThrottle = source["autoThrottle"];
 	        this.throttleLimitKBps = source["throttleLimitKBps"];
 	        this.dataCapGB = source["dataCapGB"];

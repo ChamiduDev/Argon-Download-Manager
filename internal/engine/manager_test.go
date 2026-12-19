@@ -325,4 +325,22 @@ func TestBoostSpeedDownloadAndFallback(t *testing.T) {
 			t.Fatalf("checksum mismatch for %s: %+v err=%v", id, chk, err)
 		}
 	}
+
+	// Verify duplicate conflict detection (rename vs replace) and bulk RemoveDownloads.
+	conflict, ok := mgr.CheckConflict(types.Request{URL: srv.URL + "/boost.bin", Dir: tmpDir})
+	if !ok || conflict.Reason != "url" || conflict.SuggestedName != "boost (1).bin" {
+		t.Fatalf("expected url conflict with boost (1).bin, got ok=%v conflict=%+v", ok, conflict)
+	}
+	resRen, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/boost.bin", Dir: tmpDir, Name: "custom-boost.bin", OnDuplicate: "rename"}})
+	if err != nil || resRen.Added != 1 {
+		t.Fatalf("expected rename add=1, got res=%+v err=%v", resRen, err)
+	}
+	if err := mgr.RemoveDownloads([]string{boostID, rlID}, false); err != nil {
+		t.Fatalf("RemoveDownloads failed: %v", err)
+	}
+	for _, d := range mgr.ListDownloads() {
+		if d.ID == boostID || d.ID == rlID {
+			t.Fatalf("expected %s to be deleted", d.ID)
+		}
+	}
 }

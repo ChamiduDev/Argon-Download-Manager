@@ -154,6 +154,10 @@ export function RemoveDownload(arg1, arg2) {
   return window['go']['app']['App']['RemoveDownload'](arg1, arg2);
 }
 
+export function RemoveDownloads(arg1, arg2) {
+  return window['go']['app']['App']['RemoveDownloads'](arg1, arg2);
+}
+
 export function RestoreWindow() {
   return window['go']['app']['App']['RestoreWindow']();
 }
