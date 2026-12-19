@@ -26,18 +26,34 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
-      - name: Add NSIS to PATH
+      - name: Ensure NSIS is installed and in PATH
         shell: pwsh
         run: |
           if (Test-Path "C:\Program Files (x86)\NSIS") {
-            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:Path += ";C:\Program Files (x86)\NSIS"
           }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+            $env:Path += ";C:\Program Files (x86)\NSIS"
+          }
+          $makensis = Get-Command makensis -ErrorAction Stop
+          Split-Path $makensis.Source | Out-File -FilePath $env:GITHUB_PATH -Append
+          makensis -VERSION
 
       - name: Run unit tests
         run: go test ./...
 
       - name: Build Windows binary & NSIS installer
         run: wails build -nsis
+
+      - name: Verify NSIS installer exists
+        shell: pwsh
+        run: |
+          Get-ChildItem build\bin
+          if (-not (Get-ChildItem build\bin\*-installer.exe -ErrorAction SilentlyContinue)) {
+            Write-Error "NSIS installer (*-installer.exe) was not generated!"
+            exit 1
+          }
 
       - name: Package browser extension
         shell: pwsh
@@ -54,6 +70,7 @@ jobs:
             "$hash  $($_.Name)"
           }
           $lines | Out-File -FilePath dist-win\win-sha256.txt -Encoding ascii
+          Get-ChildItem dist-win
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
