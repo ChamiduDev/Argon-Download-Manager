@@ -2,9 +2,12 @@ package system
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +88,60 @@ func TestCheckForUpdates(t *testing.T) {
 	}
 	if olderInfo.Available {
 		t.Fatalf("expected Available=false when installed is newer than release, got %+v", olderInfo)
+	}
+}
+
+func TestSelectUpdateAssetAndSHA256(t *testing.T) {
+	// Mixed-version asset list verifies exact tag version matching wins over older/newer entries.
+	assets := []githubAsset{
+		{Name: "Argon Download Manager-amd64-installer.exe", BrowserDownloadURL: "https://example.com/legacy-setup.exe"},
+		{Name: "argon-download-manager_1.5.3_windows-setup.exe", BrowserDownloadURL: "https://example.com/1.5.3-setup.exe"},
+		{Name: "argon-download-manager_1.5.3_windows-portable.exe", BrowserDownloadURL: "https://example.com/1.5.3-win.exe"},
+		{Name: "argon-download-manager_1.5.3_amd64-linux-setup.deb", BrowserDownloadURL: "https://example.com/1.5.3.deb"},
+		{Name: "argon-download-manager_1.5.3_linux-portable.tar.gz", BrowserDownloadURL: "https://example.com/1.5.3-linux.tar.gz"},
+		{Name: "argon-download-manager_1.5.4_windows-setup.exe", BrowserDownloadURL: "https://example.com/1.5.4-setup.exe"},
+		{Name: "argon-download-manager_1.5.4_windows-portable.exe", BrowserDownloadURL: "https://example.com/1.5.4-win.exe"},
+		{Name: "argon-download-manager_1.5.4_amd64-linux-setup.deb", BrowserDownloadURL: "https://example.com/1.5.4.deb"},
+		{Name: "argon-download-manager_1.5.4_linux-portable.tar.gz", BrowserDownloadURL: "https://example.com/1.5.4-linux.tar.gz"},
+		{Name: "argon-download-manager_2.0.0_windows-setup.exe", BrowserDownloadURL: "https://example.com/2.0.0-setup.exe"},
+		{Name: "argon-download-manager_2.0.0_linux-portable.tar.gz", BrowserDownloadURL: "https://example.com/2.0.0-linux.tar.gz"},
+		{Name: "linux-sha256.txt", BrowserDownloadURL: "https://example.com/linux-sha256.txt"},
+		{Name: "win-sha256.txt", BrowserDownloadURL: "https://example.com/win-sha256.txt"},
+	}
+
+	cases := []struct {
+		goos      string
+		tag       string
+		wantName  string
+		wantURL   string
+		wantInst  bool
+		wantCheck string
+	}{
+		{"windows", "v1.5.3", "argon-download-manager_1.5.3_windows-setup.exe", "https://example.com/1.5.3-setup.exe", true, "https://example.com/win-sha256.txt"},
+		{"windows", "1.5.4", "argon-download-manager_1.5.4_windows-setup.exe", "https://example.com/1.5.4-setup.exe", true, "https://example.com/win-sha256.txt"},
+		{"windows", "v2.0.0", "argon-download-manager_2.0.0_windows-setup.exe", "https://example.com/2.0.0-setup.exe", true, "https://example.com/win-sha256.txt"},
+		{"linux", "v1.5.3", "argon-download-manager_1.5.3_linux-portable.tar.gz", "https://example.com/1.5.3-linux.tar.gz", false, "https://example.com/linux-sha256.txt"},
+		{"linux", "1.5.4", "argon-download-manager_1.5.4_linux-portable.tar.gz", "https://example.com/1.5.4-linux.tar.gz", false, "https://example.com/linux-sha256.txt"},
+		{"linux", "v2.0.0", "argon-download-manager_2.0.0_linux-portable.tar.gz", "https://example.com/2.0.0-linux.tar.gz", false, "https://example.com/linux-sha256.txt"},
+	}
+
+	for _, tc := range cases {
+		name, u, isInst, cURL := selectUpdateAsset(tc.goos, tc.tag, assets)
+		if name != tc.wantName || u != tc.wantURL || isInst != tc.wantInst || cURL != tc.wantCheck {
+			t.Fatalf("%s/%s: got (%q, %q, %v, %q), want (%q, %q, %v, %q)",
+				tc.goos, tc.tag, name, u, isInst, cURL, tc.wantName, tc.wantURL, tc.wantInst, tc.wantCheck)
+		}
+		sum := sha256.Sum256([]byte(tc.wantName))
+		wantHex := hex.EncodeToString(sum[:])
+		manifest := wantHex + "  " + tc.wantName + "\n"
+		if got := parseSHA256Manifest(strings.NewReader(manifest), name); got != wantHex {
+			t.Fatalf("%s/%s: parseSHA256Manifest got %q, want %q", tc.goos, tc.tag, got, wantHex)
+		}
+	}
+
+	// Linux with only .exe assets must return empty
+	onlyExe := []githubAsset{{Name: "argon-download-manager_1.5.3_windows-setup.exe", BrowserDownloadURL: "https://example.com/setup.exe"}}
+	if n2, u2, _, _ := selectUpdateAsset("linux", "v1.5.3", onlyExe); n2 != "" || u2 != "" {
+		t.Fatalf("expected Linux to reject .exe assets, got %q %q", n2, u2)
 	}
 }

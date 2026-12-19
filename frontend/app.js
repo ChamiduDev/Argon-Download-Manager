@@ -803,18 +803,76 @@
     const dir = await Backend.SelectFolder(form.saveDir.value); if (dir) form.saveDir.value = dir;
   };
   $('#btnOpenLog').onclick = () => run(Backend.OpenLogFile());
+  function renderMarkdown(md) {
+    const raw = String(md || '').trim();
+    if (!raw) return '<p class="muted">No release notes provided.</p>';
+    const inline = s => esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" data-exturl="$2">$1</a>');
+    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let inList = false, inCode = false, codeBuf = [];
+    const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+    for (const line of lines) {
+      if (/^```/.test(line.trim())) {
+        closeList();
+        if (inCode) {
+          out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>');
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) { codeBuf.push(line); continue; }
+      const h = line.match(/^(#{1,3})\s+(.*)$/);
+      if (h) {
+        closeList();
+        const tag = h[1].length === 1 ? 'h3' : h[1].length === 2 ? 'h4' : 'h5';
+        out.push(`<${tag}>${inline(h[2])}</${tag}>`);
+        continue;
+      }
+      const li = line.match(/^\s*[-*]\s+(.*)$/);
+      if (li) {
+        if (!inList) { out.push('<ul>'); inList = true; }
+        out.push(`<li>${inline(li[1])}</li>`);
+        continue;
+      }
+      closeList();
+      if (line.trim() === '') continue;
+      out.push(`<p>${inline(line)}</p>`);
+    }
+    if (inCode) out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>');
+    closeList();
+    return out.join('');
+  }
+
   let pendingUpdate = null;
+  function resetUpdateProgress() {
+    $('#updateProgWrap').hidden = true;
+    $('#updateProgBar').classList.remove('indeterminate');
+    $('#updateProgBar').style.width = '0%';
+    $('#updateProgText').textContent = '0%';
+  }
   function showUpdateModal(info) {
     pendingUpdate = info;
     $('#updateVerBadge').textContent = info.latestVersion;
     $('#updateSummary').textContent = `A new version (${info.latestVersion}) is available. You are on ${info.currentVersion}.`;
-    $('#updateNotes').textContent = info.releaseNotes || 'No release notes provided.';
-    $('#updateProgWrap').hidden = true;
-    $('#updateProgBar').style.width = '0%';
+    $('#updateNotes').innerHTML = renderMarkdown(info.releaseNotes);
+    resetUpdateProgress();
     $('#btnUpdateNow').disabled = false;
     $('#btnUpdateLater').disabled = false;
     if (!$('#dlgUpdate').open) $('#dlgUpdate').showModal();
   }
+  $('#updateNotes').addEventListener('click', e => {
+    const a = e.target.closest('a[data-exturl]');
+    if (!a) return;
+    e.preventDefault();
+    run(Backend.OpenExternalURL(a.dataset.exturl));
+  });
   $('#btnCheckUpdates').onclick = async () => {
     const btn = $('#btnCheckUpdates'), msg = $('#updateCheckMsg');
     btn.disabled = true; msg.hidden = false; msg.textContent = 'Checking for updates…';
@@ -837,11 +895,15 @@
     $('#btnUpdateNow').disabled = true;
     $('#btnUpdateLater').disabled = true;
     $('#updateProgWrap').hidden = false;
+    $('#updateProgBar').classList.add('indeterminate');
+    $('#updateProgBar').style.width = '100%';
     $('#updateProgText').textContent = 'Starting download…';
     try {
       await Backend.DownloadAndInstallUpdate(pendingUpdate.assetURL);
+      resetUpdateProgress();
     } catch (err) {
       toast('Update failed', String(err));
+      resetUpdateProgress();
       $('#btnUpdateNow').disabled = false;
       $('#btnUpdateLater').disabled = false;
     }
@@ -1216,9 +1278,17 @@
     toast(`Update available: ${info.latestVersion}`, info.assetName || 'Click to view release notes and install.', [['Later'], ['Update Now', () => showUpdateModal(info), 'primary']], 12000);
   });
   Backend.on('update:progress', ({ downloaded, total }) => {
-    const p = total > 0 ? Math.min(100, downloaded / total * 100) : 0;
-    $('#updateProgBar').style.width = p + '%';
-    $('#updateProgText').textContent = total > 0 ? `${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)` : bytes(downloaded);
+    const bar = $('#updateProgBar'), txt = $('#updateProgText');
+    if (Number.isFinite(total) && total > 0) {
+      const p = Math.max(0, Math.min(100, (downloaded / total) * 100));
+      bar.classList.remove('indeterminate');
+      bar.style.width = p.toFixed(1) + '%';
+      txt.textContent = `${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)`;
+    } else {
+      bar.classList.add('indeterminate');
+      bar.style.width = '100%';
+      txt.textContent = `${bytes(downloaded)} downloaded…`;
+    }
   });
   $('#btnConfirmBrowse').onclick = async () => {
     const dir = await Backend.SelectFolder($('#confirmDir').value);

@@ -66,7 +66,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($version)) { $version = '1.5.3' }
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           $installer = Get-ChildItem build\bin\*-installer.exe | Select-Object -First 1
-          Copy-Item $installer.FullName "dist-win\Argon Download Manager-amd64-installer.exe"
+          Copy-Item $installer.FullName "dist-win\argon-download-manager_${version}_windows-setup.exe"
           Copy-Item build\bin\argon-download-manager.exe "dist-win\argon-download-manager_${version}_windows-portable.exe"
           Copy-Item argon-extension.zip dist-win\argon-extension.zip
           $lines = Get-ChildItem dist-win\* -File | Where-Object { $_.Name -ne 'win-sha256.txt' } | Sort-Object Name | ForEach-Object {
