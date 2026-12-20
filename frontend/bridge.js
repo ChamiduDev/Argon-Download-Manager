@@ -10,7 +10,10 @@
     'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64',
     'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate',
     'GetBandwidthStats', 'GetThrottleState', 'OverrideAutoThrottle',
-    'RegisterMagnetHandler', 'UnregisterMagnetHandler', 'IsMagnetHandlerRegistered', 'ConsumePendingLaunch'
+    'RegisterMagnetHandler', 'UnregisterMagnetHandler', 'IsMagnetHandlerRegistered', 'ConsumePendingLaunch',
+    'SetCompanionEnabled', 'SetCompanionPinRequired', 'GetCompanionStatus', 'RotateCompanionPIN', 'GetCompanionQRSVG',
+    'PickAndShareCompanionFile', 'ShareCompanionFile', 'ListCompanionSharedFiles', 'RemoveCompanionSharedFile',
+    'ListCompanionUploads', 'OpenCompanionUpload', 'OpenCompanionUploadFolder', 'DeleteCompanionUpload'
   ];
   const wails = window.go && ((window.go.app && window.go.app.App) || (window.go.main && window.go.main.App));
   const mock = window.MockBackend;

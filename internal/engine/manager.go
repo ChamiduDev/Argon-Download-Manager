@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flashget-go/internal/scheduler"
@@ -51,9 +52,11 @@ type Manager struct {
 	dirty       map[string]bool
 	downLimiter *RateLimiter
 	upLimiter   *RateLimiter
-	torrents    *TorrentEngine
-	emitter     EventEmitter
-	rootCtx     context.Context
+	torrents     *TorrentEngine
+	emitter      EventEmitter
+	rootCtx      context.Context
+	hasActive    atomic.Bool
+	hasScheduled atomic.Bool
 }
 
 func NewManager(ctx context.Context, store *storage.Store, cfg types.Settings, emitter EventEmitter) (*Manager, error) {
@@ -85,7 +88,35 @@ func NewManager(ctx context.Context, store *storage.Store, cfg types.Settings, e
 		emitter:     emitter,
 		rootCtx:     ctx,
 	}
+	m.mu.Lock()
+	m.syncFlagsLocked()
+	m.mu.Unlock()
 	return m, nil
+}
+
+func (m *Manager) HasActiveDownloads() bool {
+	return m.hasActive.Load()
+}
+
+func (m *Manager) HasScheduledTasks() bool {
+	return m.hasScheduled.Load()
+}
+
+func (m *Manager) syncFlagsLocked() {
+	active := false
+	scheduled := false
+	for _, t := range m.tasks {
+		if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting || t.Status == types.StatusSeeding {
+			active = true
+		}
+		if t.ScheduleMode == "day" || t.ScheduleMode == "night" || t.ScheduleAt > 0 || t.ScheduleStop > 0 {
+			if t.Status == types.StatusQueued || t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting {
+				scheduled = true
+			}
+		}
+	}
+	m.hasActive.Store(active)
+	m.hasScheduled.Store(scheduled)
 }
 
 func (m *Manager) StartLoops() {
@@ -520,6 +551,7 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 func (m *Manager) PauseDownload(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.syncFlagsLocked()
 	t := m.findLocked(id)
 	if t == nil {
 		return nil
@@ -557,6 +589,7 @@ func (m *Manager) ResumeDownload(id string) error {
 func (m *Manager) PauseAll() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.syncFlagsLocked()
 	for _, t := range m.tasks {
 		if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting || t.Status == types.StatusQueued {
 			t.Status = types.StatusPaused
@@ -909,6 +942,9 @@ func (m *Manager) tickerLoop() {
 			return
 		case <-uiTick.C:
 			ticks++
+			if !m.hasActive.Load() {
+				continue
+			}
 			m.mu.Lock()
 			boost := m.settings.BoostSpeed && !m.throttled
 			if !boost && ticks%2 != 0 {
@@ -920,6 +956,7 @@ func (m *Manager) tickerLoop() {
 				dt = 0.2
 			}
 			hasActive := false
+			var dirtySnaps []*types.Download
 			for _, t := range m.tasks {
 				if t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting || t.Status == types.StatusSeeding {
 					hasActive = true
@@ -954,48 +991,65 @@ func (m *Manager) tickerLoop() {
 					m.bwUpPending += deltaUp
 
 					if ticks%10 == 0 && m.dirty[t.ID] {
-						_ = m.store.SaveProgress(t)
+						cp := *t
+						cp.Segments = append([]types.Segment(nil), t.Segments...)
+						cp.Packets = append([]types.Packet(nil), t.Packets...)
+						dirtySnaps = append(dirtySnaps, &cp)
 						m.dirty[t.ID] = false
 					}
 				}
 			}
-			var capWarnPct int
-			var capWarnMonth int64
-			var capWarnGB float64
+			var bwDown, bwUp, bwBoost int64
+			var bwDataCap float64
+			var lastCapDay string
+			var lastCapPct int
 			if ticks%10 == 0 && (m.bwDownPending > 0 || m.bwUpPending > 0) {
-				today := time.Now().Format("2006-01-02")
-				_ = m.store.AddBandwidthSample(today, m.bwDownPending, m.bwUpPending, m.bwBoostPending)
+				bwDown = m.bwDownPending
+				bwUp = m.bwUpPending
+				bwBoost = m.bwBoostPending
 				m.bwDownPending = 0
 				m.bwUpPending = 0
 				m.bwBoostPending = 0
-
-				if m.settings.DataCapGB > 0 {
-					if st, err := m.store.GetBandwidthStats("30d", m.settings.DataCapGB); err == nil {
-						if m.lastCapWarnDay != today {
-							m.lastCapWarnDay = today
-							m.lastCapWarnPct = 0
-						}
-						if st.CapPct >= 100 && m.lastCapWarnPct < 100 {
-							m.lastCapWarnPct = 100
-							capWarnPct = 100
-							capWarnMonth = st.MonthDown
-							capWarnGB = m.settings.DataCapGB
-						} else if st.CapPct >= 80 && m.lastCapWarnPct < 80 {
-							m.lastCapWarnPct = 80
-							capWarnPct = 80
-							capWarnMonth = st.MonthDown
-							capWarnGB = m.settings.DataCapGB
-						}
-					}
-				}
+				bwDataCap = m.settings.DataCapGB
+				lastCapDay = m.lastCapWarnDay
+				lastCapPct = m.lastCapWarnPct
 			}
 			var snap []types.Download
 			if hasActive {
 				snap = m.snapshotLocked()
 			}
+			m.syncFlagsLocked()
 			m.mu.Unlock()
-			if capWarnPct > 0 && m.emitter != nil {
-				m.emitter.EmitBandwidthCapWarning(capWarnPct, capWarnMonth, capWarnGB)
+
+			for _, ds := range dirtySnaps {
+				_ = m.store.SaveProgress(ds)
+			}
+			if bwDown > 0 || bwUp > 0 {
+				today := time.Now().Format("2006-01-02")
+				_ = m.store.AddBandwidthSample(today, bwDown, bwUp, bwBoost)
+				if bwDataCap > 0 {
+					if st, err := m.store.GetBandwidthStats("30d", bwDataCap); err == nil {
+						if lastCapDay != today {
+							lastCapDay = today
+							lastCapPct = 0
+						}
+						var capWarnPct int
+						if st.CapPct >= 100 && lastCapPct < 100 {
+							lastCapPct = 100
+							capWarnPct = 100
+						} else if st.CapPct >= 80 && lastCapPct < 80 {
+							lastCapPct = 80
+							capWarnPct = 80
+						}
+						m.mu.Lock()
+						m.lastCapWarnDay = lastCapDay
+						m.lastCapWarnPct = lastCapPct
+						m.mu.Unlock()
+						if capWarnPct > 0 && m.emitter != nil {
+							m.emitter.EmitBandwidthCapWarning(capWarnPct, st.MonthDown, bwDataCap)
+						}
+					}
+				}
 			}
 			if hasActive && m.emitter != nil {
 				m.emitter.EmitDownloadsUpdate(snap)
@@ -1005,6 +1059,7 @@ func (m *Manager) tickerLoop() {
 }
 
 func (m *Manager) promoteLocked() bool {
+	defer m.syncFlagsLocked()
 	nowTime := time.Now()
 	changed := false
 	running := 0

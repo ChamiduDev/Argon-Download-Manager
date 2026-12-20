@@ -48,8 +48,9 @@
 - **File Organization & Duplicates**: Optional auto-categorization into subfolders (`Video`, `Music`, `Archives`, `Programs`, `Documents`, `Images`, `Other`) and configurable duplicate handling (`Rename`, `Overwrite`, `Ask`).
 - **Drag & Drop & Protocol Handling**: Drop URLs, `magnet:?` links, or `.torrent` files onto the window (`#dropOverlay`), register Argon as a Windows `magnet:` / `.torrent` handler (or Linux `xdg-mime`), and forward subsequent CLI launches to the running instance.
 - **System Tray Mini-HUD**: Minimize to tray with live active-download count and aggregate transfer speed in the tray tooltip/menu, plus **Pause All**, **Resume All**, **Open**, and **Quit** actions.
-- **Browser Extension & Security**: Localhost HTTP bridge (`127.0.0.1:6800`) secured with `chrome-extension://<id>` `Origin` validation and a per-install `X-Argon-Token` secret (`ArgonDownloadManager/bridge.token`). See [extension/README.md](extension/README.md) for setup and API schemas.
-- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.1` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
+- **LAN Phone Companion**: Opt-in local-network web dashboard (`0.0.0.0:6890`, disabled by default) accessible from your phone via a pure-Go offline QR code (no mobile app required). Supports live SSE task synchronization, remote Add/Pause/Resume/Delete, synced desktop theme & accent color, bidirectional **Shutdown PC when all finish** toggle, optional 6-digit PIN lock (`HttpOnly` cookie + per-IP rate limiting), and two-way LAN file transfers (**Phone → Desktop** uploads into `CompanionUploads/` with in-app management, and **Desktop → Phone** file sharing + completed downloads with HTTP `Range` resume).
+- **Browser Extension**: Localhost HTTP bridge (`127.0.0.1:6800`) exposing `/health`, `/api/status`, and `POST /api/downloads` with CORS preflight support. See [extension/README.md](extension/README.md) for setup and API schemas.
+- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.2` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
 - **Logging & About**: Appends runtime logs to `argon.log` in the app data directory, accessible directly from **Settings → About → Open Log File**.
 
 ---
@@ -76,7 +77,7 @@
    - **Windows**: `argon-download-manager_<version>_windows-setup.exe` (NSIS installer with Start Menu/Desktop shortcuts and `magnet:` / `.torrent` associations) or `argon-download-manager_<version>_windows-portable.exe`.
    - **Linux (`amd64`)**: `argon-download-manager_<version>_amd64-linux-setup.deb` or `argon-download-manager_<version>_linux-portable.tar.gz`.
    - **Browser Extension**: `argon-extension.zip` (or click **Download Extension** inside **Settings → Browser & System**).
-2. For browser integration (Chrome / Edge / Firefox unpacked load), follow [extension/README.md](extension/README.md) and paste the **Bridge secret token** from **Settings → Browser & System** into the extension popup.
+2. For browser integration (Chrome / Edge / Firefox unpacked load), follow [extension/README.md](extension/README.md) after clicking **Download Extension** in **Settings → Browser & System**.
 
 ### Verifying Releases (Authenticode & Checksums)
 - Release binaries are signed via [SignPath](https://signpath.io/) with RFC 3161 timestamps, and `win-sha256.txt` / `linux-sha256.txt` are generated from the final signed artifacts.
@@ -141,6 +142,7 @@ Outputs are written to `build/bin/`:
 ├── build/                     # App icon (appicon.png), NSIS templates, and compiled binaries
 └── internal/
     ├── app/                   # Wails-bound App struct, lifecycle, logging, clipboard watcher
+    ├── companion/             # Opt-in LAN Phone Companion HTTP/SSE server, QR SVG, mobile UI
     ├── engine/                # Queue manager, HTTP segment worker, torrent worker, rate limiter, checksum
     ├── scheduler/             # Global & Day/Night time-window scheduler
     ├── storage/               # SQLite schema, migrations, downloads & settings repositories
@@ -153,7 +155,7 @@ Outputs are written to `build/bin/`:
 ## Contributing & Architecture Notes
 
 - **Frontend–Backend Bridge**: `frontend/bridge.js` wraps `window.go.app.App` methods and `window.runtime.EventsOn` so the UI remains decoupled from Wails internals.
-- **Security & Path Guards**: `ResolveSafePath` validates download paths against `..` traversal and symlink escapes outside the configured save folder. The local extension bridge (`127.0.0.1:6800`) enforces `Origin` checks and `X-Argon-Token` authentication, and single-instance CLI forwarding uses a per-instance authenticated loopback endpoint (`instance.port`).
+- **Security & Path Guards**: `ResolveSafePath` and `ResolveSafeFile` validate download, upload, and LAN file-pull paths against `..` traversal and symlink escapes outside the configured save folder. The local extension bridge binds strictly to `127.0.0.1:6800`, Phone Companion supports an optional 6-digit PIN (`HttpOnly` session cookie + brute-force rate limiting), and single-instance CLI forwarding uses a per-instance authenticated loopback endpoint (`instance.port`).
 - **Persistence & Crash Recovery**: Application state is stored in `%AppData%\ArgonDownloadManager\argon.db` (SQLite WAL mode) and logs are written to `argon.log`. On reopen after an unclean exit, `RecoverInterrupted` resets `downloading`/`reconnecting` tasks to `paused` and `active` packets to `pending`, and `ResumeDownload` reconciles segment progress against the `.fgpart` size on disk.
 
 ---

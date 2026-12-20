@@ -182,8 +182,11 @@ type Settings struct {
 	SyncCookies           bool    `json:"syncCookies"`
 	ConfirmBeforeDownload bool    `json:"confirmBeforeDownload"`
 	AutoThrottle          bool    `json:"autoThrottle"`
-	ThrottleLimitKBps int     `json:"throttleLimitKBps"`
-	DataCapGB         float64 `json:"dataCapGB"`
+	ThrottleLimitKBps     int     `json:"throttleLimitKBps"`
+	DataCapGB             float64 `json:"dataCapGB"`
+	CompanionEnabled      bool    `json:"companionEnabled"`
+	CompanionPort         int     `json:"companionPort"`
+	CompanionPinRequired  bool    `json:"companionPinRequired"`
 }
 
 type BandwidthDay struct {
@@ -249,7 +252,10 @@ func DefaultSettings() Settings {
 		SyncCookies:           false,
 		ConfirmBeforeDownload: false,
 		AutoThrottle:          false,
-		ThrottleLimitKBps: 512,
-		DataCapGB:         0,
+		ThrottleLimitKBps:     512,
+		DataCapGB:             0,
+		CompanionEnabled:      false,
+		CompanionPort:         6890,
+		CompanionPinRequired:  false,
 	}
 }

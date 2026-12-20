@@ -18,13 +18,17 @@ import (
 )
 
 type TorrentEngine struct {
-	mu      sync.Mutex
-	client  *torrent.Client
-	dataDir string
+	mu        sync.Mutex
+	client    *torrent.Client
+	dataDir   string
+	metaCache map[string]types.InspectResult
 }
 
 func NewTorrentEngine(dataDir string) *TorrentEngine {
-	return &TorrentEngine{dataDir: dataDir}
+	return &TorrentEngine{
+		dataDir:   dataDir,
+		metaCache: make(map[string]types.InspectResult),
+	}
 }
 
 func (te *TorrentEngine) ensureClient(cfg types.Settings) (*torrent.Client, error) {
@@ -86,6 +90,15 @@ func (te *TorrentEngine) InspectSource(ctx context.Context, req types.InspectReq
 	if req.URL == "" {
 		return types.InspectResult{}, errors.New("missing URL or torrent data")
 	}
+	if mag, mErr := metainfo.ParseMagnetUri(req.URL); mErr == nil {
+		te.mu.Lock()
+		cached, ok := te.metaCache[mag.InfoHash.HexString()]
+		te.mu.Unlock()
+		if ok {
+			return cached, nil
+		}
+	}
+
 	cli, err := te.ensureClient(cfg)
 	if err != nil {
 		return types.InspectResult{}, err
@@ -94,14 +107,20 @@ func (te *TorrentEngine) InspectSource(ctx context.Context, req types.InspectReq
 	if err != nil {
 		return types.InspectResult{}, fmt.Errorf("add magnet: %w", err)
 	}
-	defer t.Drop()
+	// Only drop if we were the ones who added it without an active download using it.
+	if t.Info() == nil {
+		defer t.Drop()
+	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	select {
 	case <-t.GotInfo():
 	case <-waitCtx.Done():
-		return types.InspectResult{}, errors.New("timed out fetching magnet metadata")
+		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return types.InspectResult{}, errors.New("timed out waiting for magnet peers/metadata")
+		}
+		return types.InspectResult{}, waitCtx.Err()
 	}
 
 	info := t.Info()
@@ -117,7 +136,13 @@ func (te *TorrentEngine) InspectSource(ctx context.Context, req types.InspectReq
 	if name == "" {
 		name = t.Name()
 	}
-	return types.InspectResult{Name: name, Files: files}, nil
+	res := types.InspectResult{Name: name, Files: files}
+	te.mu.Lock()
+	if te.metaCache != nil {
+		te.metaCache[t.InfoHash().HexString()] = res
+	}
+	te.mu.Unlock()
+	return res, nil
 }
 
 type TorrentHooks struct {
@@ -184,6 +209,9 @@ func (te *TorrentEngine) RunDownload(ctx context.Context, d *types.Download, cfg
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
+	lastCompleted := int64(-1)
+	lastSegDone := make([]int64, torrentSegs)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -196,28 +224,30 @@ func (te *TorrentEngine) RunDownload(ctx context.Context, d *types.Download, cfg
 			stats := t.Stats()
 			uploaded := stats.BytesWrittenData.Int64()
 
-			segDone := make([]int64, torrentSegs)
-			numPieces := t.NumPieces()
-			if numPieces > 0 {
-				for s := 0; s < torrentSegs; s++ {
-					startP := s * numPieces / torrentSegs
-					endP := (s + 1) * numPieces / torrentSegs
-					if endP <= startP {
-						endP = startP + 1
-					}
-					var doneCount int
-					for p := startP; p < endP && p < numPieces; p++ {
-						if t.PieceState(p).Complete {
-							doneCount++
+			if completed != lastCompleted {
+				lastCompleted = completed
+				numPieces := t.NumPieces()
+				if numPieces > 0 {
+					for s := 0; s < torrentSegs; s++ {
+						startP := s * numPieces / torrentSegs
+						endP := (s + 1) * numPieces / torrentSegs
+						if endP <= startP {
+							endP = startP + 1
 						}
+						var doneCount int
+						for p := startP; p < endP && p < numPieces; p++ {
+							if t.PieceState(p).Complete {
+								doneCount++
+							}
+						}
+						ratio := float64(doneCount) / float64(endP-startP)
+						lastSegDone[s] = int64(float64(segs[s].Size) * ratio)
 					}
-					ratio := float64(doneCount) / float64(endP-startP)
-					segDone[s] = int64(float64(segs[s].Size) * ratio)
 				}
 			}
 
 			if hooks.OnProgress != nil {
-				hooks.OnProgress(completed, uploaded, stats.ConnectedSeeders, stats.ActivePeers, segDone)
+				hooks.OnProgress(completed, uploaded, stats.ConnectedSeeders, stats.ActivePeers, lastSegDone)
 			}
 			if completed >= targetSize && targetSize > 0 {
 				return nil

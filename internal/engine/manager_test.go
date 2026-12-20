@@ -938,3 +938,50 @@ func TestCrashRecovery_PartialFGPartAndSafeReopen(t *testing.T) {
 		t.Fatalf("expected clean SHA-256 after crash recovery & resume, got %+v err=%v", chk, err)
 	}
 }
+
+func TestMagnetDirectAddWithoutPriorInspect(t *testing.T) {
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.DHT = false
+	cfg.PEX = false
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	magnets := []types.Request{
+		{URL: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu-ISO", Dir: tmpDir},
+		{URL: "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&dn=Fedora-ISO", Dir: tmpDir},
+	}
+	res, err := mgr.AddDownloads(magnets)
+	if err != nil {
+		t.Fatalf("AddDownloads failed for magnet links without prior inspect: %v", err)
+	}
+	if res.Added != 2 {
+		t.Fatalf("expected 2 magnets added, got %+v", res)
+	}
+	list := mgr.ListDownloads()
+	if len(list) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(list))
+	}
+	for _, d := range list {
+		if d.Type != types.TypeMagnet {
+			t.Fatalf("expected TypeMagnet, got %s", d.Type)
+		}
+		if d.Status != types.StatusDownloading && d.Status != types.StatusQueued {
+			t.Fatalf("expected magnet task downloading or queued, got %s", d.Status)
+		}
+	}
+}

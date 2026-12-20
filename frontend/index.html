@@ -62,7 +62,8 @@
   </aside>
 
   <main>
-    <div class="main-head">
+    <div id="downloadsPane">
+      <div class="main-head">
       <h1 id="viewTitle">All downloads</h1>
       <span class="muted" id="viewCount"></span>
       <label class="search-box" aria-label="Search downloads">
@@ -83,6 +84,61 @@
       <span data-icon="inbox"></span>
       <p>Nothing here yet.</p>
     </div>
+    </div>
+
+    <section id="companionPane" class="companion-pane" hidden>
+      <div class="main-head">
+        <h1>Phone Companion</h1>
+        <span class="muted">LAN Web Dashboard &amp; Two-Way Transfer</span>
+      </div>
+      <div class="companion-grid">
+        <div class="companion-card" id="companionCard">
+          <div class="card-head">
+            <div class="status-line"><span class="dot" id="companionDot"></span><b id="companionStatus">Server Off</b></div>
+          </div>
+          <label class="switch"><span>Enable LAN Phone Companion <small>Access queue &amp; transfer files over Wi-Fi</small></span><input type="checkbox" id="companionEnabled"><i></i></label>
+          <label class="switch"><span>Require 6-digit PIN lock <small>Protect LAN access with an HttpOnly session cookie</small></span><input type="checkbox" id="companionPinRequired"><i></i></label>
+          <div class="two">
+            <label class="field">Companion port<input type="number" id="companionPort" min="1024" max="65535" value="6890"></label>
+            <label class="field">6-digit PIN
+              <div class="inline">
+                <input type="text" id="companionPIN" class="num" readonly>
+                <button type="button" class="btn small" id="btnRotatePIN">Rotate</button>
+              </div>
+            </label>
+          </div>
+          <div class="companion-pair" id="companionPair" hidden>
+            <div class="companion-qr" id="companionQR" aria-label="Phone Companion QR Code"></div>
+            <div class="companion-meta">
+              <small class="muted">Scan with your phone camera or open:</small>
+              <code class="companion-url" id="companionURL"></code>
+              <div><button type="button" class="btn small" id="btnCopyCompanionURL"><span data-icon="link"></span>Copy URL</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="companion-card">
+          <div class="card-head">
+            <b>Received from Phone</b>
+            <div class="inline">
+              <button type="button" class="btn small" id="btnOpenCompanionUploads"><span data-icon="folder"></span>Folder</button>
+              <button type="button" class="btn small" id="btnRefreshUploads"><span data-icon="retry"></span>Refresh</button>
+            </div>
+          </div>
+          <small class="muted">Files uploaded from your phone are saved in <code>CompanionUploads/</code>.</small>
+          <div id="companionUploadsList" class="shared-list"></div>
+        </div>
+
+        <div class="companion-card">
+          <div class="card-head">
+            <b>Share to Phone</b>
+            <button type="button" class="btn small primary" id="btnShareCompanionFile"><span data-icon="plus"></span>Share File…</button>
+          </div>
+          <small class="muted">Pick any local file on this PC to make it downloadable from your phone (with Range resume).</small>
+          <div id="companionSharedList" class="shared-list"></div>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 

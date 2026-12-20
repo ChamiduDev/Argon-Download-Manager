@@ -20,6 +20,13 @@ const (
 	boostMinSplitSize = 4 * 1024 * 1024 // 4 MB minimum remaining bytes to split
 )
 
+var boostWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, boostWriteBufSize)
+		return &b
+	},
+}
+
 var errBoostFallback = errors.New("fallback to normal mode")
 
 var boostHTTPClient = &http.Client{
@@ -241,8 +248,15 @@ func runBoostHTTPDownload(ctx context.Context, d *types.Download, limiter *RateL
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			writeBuf := make([]byte, 0, boostWriteBufSize)
-			readBuf := make([]byte, 64*1024)
+			wPtr := boostWritePool.Get().(*[]byte)
+			writeBuf := (*wPtr)[:0]
+			defer func() {
+				*wPtr = writeBuf[:0]
+				boostWritePool.Put(wPtr)
+			}()
+			rPtr := bufPool64K.Get().(*[]byte)
+			readBuf := *rPtr
+			defer bufPool64K.Put(rPtr)
 
 			for {
 				chunk := pool.acquire()
@@ -456,13 +470,31 @@ func downloadBoostChunk(
 	*writeBuf = (*writeBuf)[:0]
 	bufOffset := startPos
 
+	var pendingProg int64
+	var pendingSeg int
+	lastProg := time.Now()
+	flushProgress := func(force bool) {
+		if onProgress != nil && pendingProg > 0 && (force || pendingProg >= 256*1024 || time.Since(lastProg) >= 50*time.Millisecond) {
+			onProgress(pendingSeg, pendingProg)
+			pendingProg = 0
+			lastProg = time.Now()
+		}
+	}
+	defer flushProgress(true)
+
 	reportProgress := func(pos, delta int64) {
 		if onProgress != nil && totalSize > 0 && logicalSegs > 0 && delta > 0 {
 			segIdx := int(pos * int64(logicalSegs) / totalSize)
 			if segIdx >= logicalSegs {
 				segIdx = logicalSegs - 1
 			}
-			onProgress(segIdx, delta)
+			if pendingProg > 0 && segIdx != pendingSeg {
+				onProgress(pendingSeg, pendingProg)
+				pendingProg = 0
+			}
+			pendingSeg = segIdx
+			pendingProg += delta
+			flushProgress(false)
 		}
 	}
 

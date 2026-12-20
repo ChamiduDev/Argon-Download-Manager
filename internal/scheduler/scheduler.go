@@ -40,21 +40,31 @@ func InTimeWindow(now time.Time, startHHMM, endHHMM string) bool {
 }
 
 type Callbacks struct {
-	GetSettings func() types.Settings
-	OnStartAll  func()
-	OnStopAll   func()
-	OnTick      func(nowMs int64)
+	GetSettings  func() types.Settings
+	OnStartAll   func()
+	OnStopAll    func()
+	HasScheduled func() bool
+	OnTick       func(nowMs int64)
 }
 
 func Run(ctx context.Context, cb Callbacks) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	idleTicks := 0
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			if cb.HasScheduled != nil && !cb.HasScheduled() {
+				idleTicks++
+				if idleTicks%5 != 0 {
+					continue
+				}
+			} else {
+				idleTicks = 0
+			}
 			if cb.OnTick != nil {
 				cb.OnTick(now.UnixMilli())
 			}

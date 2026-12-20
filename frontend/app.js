@@ -81,7 +81,8 @@
     ['downloading', 'Downloading', 'down', t => t.status === 'downloading' || t.status === 'reconnecting' || t.status === 'queued'],
     ['paused', 'Paused', 'pause', t => t.status === 'paused'],
     ['completed', 'Completed', 'check', t => t.status === 'completed' || t.status === 'seeding'],
-    ['torrents', 'Torrents', 'magnet', t => t.type !== 'http']
+    ['torrents', 'Torrents', 'magnet', t => t.type !== 'http'],
+    ['companion', 'Phone Companion', 'link', null]
   ];
   let tasks = [], settings = {}, filter = 'all', query = '', sysAccent = null, onceShutdown = false;
   let selectMode = false;
@@ -100,9 +101,21 @@
   /* ---------- sidebar ---------- */
   $('#nav').innerHTML = FILTERS.map(([k, label, ic]) =>
     `<button data-filter="${k}">${icon(ic)}<span>${label}</span><span class="count num"></span></button>`).join('');
+  function showMainPane(mode) {
+    const isComp = mode === 'companion';
+    $('#downloadsPane').hidden = isComp;
+    $('#companionPane').hidden = !isComp;
+    if (isComp) {
+      refreshCompanionUI();
+      refreshSharedFiles();
+      refreshCompanionUploads();
+    }
+  }
   $('#nav').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    filter = b.dataset.filter; render();
+    filter = b.dataset.filter;
+    showMainPane(filter === 'companion' ? 'companion' : 'downloads');
+    render();
   });
   $('#searchInput').addEventListener('input', e => {
     query = e.target.value.trim().toLowerCase();
@@ -358,8 +371,9 @@
       set('pktSummary', `(${doneCount}/${pkts.length} done${activeCount ? `, ${activeCount} active` : ''})`);
     }
     const svg = $('.big-spark', d);
-    svg.style.display = t.status === 'downloading' ? '' : 'none';
-    spark(svg, history.get(t.id) || [0, 0]);
+    const drawSpark = t.status === 'downloading' && settings.showSparkline !== false && !document.hidden;
+    svg.style.display = drawSpark ? '' : 'none';
+    if (drawSpark) spark(svg, history.get(t.id) || [0, 0]);
   }
 
   function toggle(id) {
@@ -379,34 +393,38 @@
       cards.delete(id); history.delete(id); etaHistory.delete(id); selectedIds.delete(id);
       c.el.classList.add('leaving'); setTimeout(() => c.el.remove(), 200);
     });
-    const test = FILTERS.find(f => f[0] === filter)[3];
+    const activeFilter = FILTERS.find(f => f[0] === filter);
+    const test = (activeFilter && activeFilter[3]) || (() => false);
     let prev = null, shown = 0;
     const visibleCards = [];
-    tasks.forEach(t => {
-      const card = cards.get(t.id) || createCard(t);
-      patchCard(card, t);
-      const visible = test(t) && (!query || t.name.toLowerCase().includes(query));
-      card.el.hidden = !visible;
-      if (visible) { shown++; visibleCards.push(card); }
-      // Move a node only if it is out of place (moving restarts animations).
-      let expected = prev ? prev.nextElementSibling : list.firstElementChild;
-      while (expected && expected.classList.contains('leaving')) expected = expected.nextElementSibling;
-      if (expected !== card.el) list.insertBefore(card.el, expected);
-      prev = card.el;
-    });
-    visibleCards.forEach((c, i) => {
-      const up = $('[data-act=up]', c.refs.actions), dn = $('[data-act=down]', c.refs.actions);
-      if (up) up.disabled = i === 0;
-      if (dn) dn.disabled = i === visibleCards.length - 1;
-    });
+    if (filter !== 'companion') {
+      tasks.forEach(t => {
+        const card = cards.get(t.id) || createCard(t);
+        patchCard(card, t);
+        const visible = test(t) && (!query || t.name.toLowerCase().includes(query));
+        card.el.hidden = !visible;
+        if (visible) { shown++; visibleCards.push(card); }
+        let expected = prev ? prev.nextElementSibling : list.firstElementChild;
+        while (expected && expected.classList.contains('leaving')) expected = expected.nextElementSibling;
+        if (expected !== card.el) list.insertBefore(card.el, expected);
+        prev = card.el;
+      });
+      visibleCards.forEach((c, i) => {
+        const up = $('[data-act=up]', c.refs.actions), dn = $('[data-act=down]', c.refs.actions);
+        if (up) up.disabled = i === 0;
+        if (dn) dn.disabled = i === visibleCards.length - 1;
+      });
+    }
     $$('#nav button').forEach(b => {
       const f = FILTERS.find(x => x[0] === b.dataset.filter);
       b.classList.toggle('active', f[0] === filter);
-      $('.count', b).textContent = tasks.filter(f[3]).length;
+      $('.count', b).textContent = f[3] ? tasks.filter(f[3]).length : '';
     });
-    $('#viewTitle').textContent = filter === 'all' ? 'All downloads' : FILTERS.find(f => f[0] === filter)[1];
-    $('#viewCount').textContent = shown + (shown === 1 ? ' item' : ' items');
-    $('#empty').hidden = shown > 0;
+    if (filter !== 'companion') {
+      $('#viewTitle').textContent = filter === 'all' ? 'All downloads' : activeFilter[1];
+      $('#viewCount').textContent = shown + (shown === 1 ? ' item' : ' items');
+      $('#empty').hidden = shown > 0;
+    }
     const down = tasks.reduce((s, t) => s + t.speed, 0);
     $('#sumActive').textContent = tasks.filter(t => t.status === 'downloading').length;
     $('#sumDown').textContent = $('#topSpeed').textContent = mbs(down);
@@ -414,14 +432,25 @@
     syncSelectUI();
   }
 
+  let pendingRender = false;
   function onUpdate(next) {
     tasks = next || [];
+    if (document.hidden) {
+      pendingRender = true;
+      return;
+    }
     render();
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && pendingRender) {
+      pendingRender = false;
+      render();
+    }
+  });
   // Sample on a fixed clock so extra updates (pause, delete) don't distort the chart.
   setInterval(() => {
     totalHistory.push(tasks.reduce((s, t) => s + t.speed, 0)); totalHistory.shift();
-    spark($('#topSpark'), totalHistory);
+    if (!document.hidden && settings.showSparkline !== false) spark($('#topSpark'), totalHistory);
     tasks.forEach(t => {
       const h = history.get(t.id) || Array(60).fill(0);
       h.push(t.speed); h.shift(); history.set(t.id, h);
@@ -761,6 +790,125 @@
     $('#extStatus').textContent = st.connected ? `Listening on port ${st.port}${Backend.isMock ? ' (simulated)' : ''}` : 'Extension not connected';
     refreshMagnetStatus();
   };
+  async function refreshCompanionUI(stOverride) {
+    if (Backend.isMock || !$('#companionCard')) return;
+    try {
+      const st = stOverride || await Backend.GetCompanionStatus();
+      $('#companionEnabled').checked = !!st.enabled;
+      $('#companionPinRequired').checked = !!st.pinRequired;
+      $('#companionPort').value = st.port || 6890;
+      $('#companionPIN').value = st.pin || '------';
+      $('#companionDot').classList.toggle('ok', !!st.enabled);
+      $('#companionStatus').textContent = st.enabled ? `Active on ${st.url}` : 'Server Off';
+      $('#companionPair').hidden = !st.enabled;
+      $('#companionURL').textContent = st.url || '';
+      if (st.enabled) {
+        const svg = await Backend.GetCompanionQRSVG();
+        $('#companionQR').innerHTML = svg || '';
+      } else {
+        $('#companionQR').innerHTML = '';
+      }
+    } catch (_) {}
+  }
+  async function refreshSharedFiles(listOverride) {
+    const box = $('#companionSharedList');
+    if (!box || Backend.isMock) return;
+    try {
+      const list = listOverride || await Backend.ListCompanionSharedFiles();
+      if (!list || !list.length) {
+        box.innerHTML = '<small class="muted">No files shared yet.</small>';
+        return;
+      }
+      box.innerHTML = list.map(f => `<div class="shared-row">
+        <div class="s-info"><span class="s-name" title="${esc(f.name)}">${esc(f.name)}</span><small class="muted num">${bytes(f.size)}</small></div>
+        <div class="s-acts"><button type="button" class="icon-btn danger" data-unshare="${esc(f.id)}" title="Remove">${icon('trash')}</button></div>
+      </div>`).join('');
+    } catch (_) {}
+  }
+  async function refreshCompanionUploads(listOverride) {
+    const box = $('#companionUploadsList');
+    if (!box || Backend.isMock) return;
+    try {
+      const list = listOverride || await Backend.ListCompanionUploads();
+      if (!list || !list.length) {
+        box.innerHTML = '<small class="muted">No files received from phone yet.</small>';
+        return;
+      }
+      box.innerHTML = list.map(f => `<div class="shared-row">
+        <div class="s-info"><span class="s-name" title="${esc(f.name)}">${esc(f.name)}</span><small class="muted num">${bytes(f.size)}</small></div>
+        <div class="s-acts">
+          <button type="button" class="icon-btn" data-up-open="${esc(f.name)}" title="Open">${icon('external')}</button>
+          <button type="button" class="icon-btn" data-up-folder="${esc(f.name)}" title="Open folder">${icon('folder')}</button>
+          <button type="button" class="icon-btn danger" data-up-del="${esc(f.name)}" title="Delete">${icon('trash')}</button>
+        </div>
+      </div>`).join('');
+    } catch (_) {}
+  }
+  $('#btnCopyCompanionURL').onclick = async () => {
+    const u = $('#companionURL') ? $('#companionURL').textContent : '';
+    if (!u) return;
+    try { await navigator.clipboard.writeText(u); toast('URL copied', u); } catch (_) {}
+  };
+  $('#btnOpenCompanionUploads').onclick = () => run(Backend.OpenCompanionUploadFolder(''));
+  $('#btnRefreshUploads').onclick = () => refreshCompanionUploads();
+  $('#companionUploadsList').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.upOpen) await run(Backend.OpenCompanionUpload(btn.dataset.upOpen));
+    else if (btn.dataset.upFolder) await run(Backend.OpenCompanionUploadFolder(btn.dataset.upFolder));
+    else if (btn.dataset.upDel) {
+      try {
+        const list = await Backend.DeleteCompanionUpload(btn.dataset.upDel);
+        await refreshCompanionUploads(list);
+      } catch (err) { toast('Delete failed', String(err)); }
+    }
+  };
+  async function toggleCompanion() {
+    const enabled = $('#companionEnabled').checked;
+    const port = Math.min(65535, Math.max(1024, Number($('#companionPort').value) || 6890));
+    try {
+      const st = await Backend.SetCompanionEnabled(enabled, port);
+      await refreshCompanionUI(st);
+      toast(enabled ? 'Phone Companion enabled' : 'Phone Companion stopped', enabled ? `Open ${st.url} on your phone.` : 'LAN server stopped.');
+    } catch (err) {
+      $('#companionEnabled').checked = !enabled;
+      toast('Phone Companion error', String(err));
+    }
+  }
+  $('#companionEnabled').onchange = toggleCompanion;
+  $('#companionPort').onchange = () => { if ($('#companionEnabled').checked) toggleCompanion(); };
+  $('#companionPinRequired').onchange = async () => {
+    const req = $('#companionPinRequired').checked;
+    try {
+      const st = await Backend.SetCompanionPinRequired(req);
+      await refreshCompanionUI(st);
+      toast(req ? 'PIN lock enabled' : 'PIN lock disabled', req ? 'Phone sessions now require the 6-digit PIN.' : 'LAN access unlocked without PIN.');
+    } catch (err) {
+      $('#companionPinRequired').checked = !req;
+      toast('Phone Companion error', String(err));
+    }
+  };
+  $('#btnRotatePIN').onclick = async () => {
+    try {
+      const st = await Backend.RotateCompanionPIN();
+      await refreshCompanionUI(st);
+      toast('PIN rotated', 'Existing phone sessions have been locked.');
+    } catch (err) { toast('Rotate PIN failed', String(err)); }
+  };
+  $('#btnShareCompanionFile').onclick = async () => {
+    try {
+      const list = await Backend.PickAndShareCompanionFile();
+      await refreshSharedFiles(list);
+    } catch (err) { toast('Share failed', String(err)); }
+  };
+  $('#companionSharedList').onclick = async e => {
+    const btn = e.target.closest('button[data-unshare]');
+    if (!btn) return;
+    try {
+      const list = await Backend.RemoveCompanionSharedFile(btn.dataset.unshare);
+      await refreshSharedFiles(list);
+    } catch (_) {}
+  };
   async function refreshMagnetStatus() {
     const dot = $('#magnetDot'), txt = $('#magnetStatus');
     if (!dot || !txt || Backend.isMock) return;
@@ -947,7 +1095,7 @@
   });
 
   /* ---------- new download ---------- */
-  let newTab = 'single', torrent = null, inspected = null, inspectSeq = 0, inspectTimer;
+  let newTab = 'single', torrent = null, inspected = null, inspectSeq = 0, inspectTimer, inspectState = 'idle', inspectPromise = null;
   function normalizeUrl(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
@@ -987,18 +1135,44 @@
   function inspect() {
     clearTimeout(inspectTimer);
     const mine = ++inspectSeq, url = $('#inUrl').value.trim(), type = sourceType(url);
-    inspected = null; $('#fileList').hidden = true; updateNewState();
+    inspected = null; inspectPromise = null; inspectState = 'idle';
+    $('#fileList').hidden = true; $('#newError').hidden = true; updateNewState();
     if (!torrent && type !== 'magnet' && type !== 'torrent') return;
-    inspectTimer = setTimeout(async () => {
-      try {
-        const info = await Backend.InspectSource(torrent ? { torrentName: torrent.name, torrentData: torrent.data } : { url });
-        if (mine !== inspectSeq) return;
-        inspected = info;
-        $('#fileList').innerHTML = `<label class="head"><input type="checkbox" data-all checked><span>Select files</span><small class="num" data-total></small></label>`
-          + info.files.map(f => `<label><input type="checkbox" data-file="${f.index}" checked><span>${esc(f.path)}</span><small class="num">${bytes(f.size)}</small></label>`).join('');
-        $('#fileList').hidden = false; updateTotal();
-      } catch (err) { if (mine === inspectSeq) showError('Could not read the torrent: ' + err); }
-    }, 300);
+
+    inspectState = 'loading';
+    $('#fileList').innerHTML = `<div class="muted" style="padding:8px 10px">Fetching ${type === 'magnet' ? 'magnet metadata &amp; ' : ''}file list… (or click <b>Start download</b> to fetch in queue)</div>`;
+    $('#fileList').hidden = false;
+
+    inspectTimer = setTimeout(() => {
+      if (mine !== inspectSeq) return;
+      inspectPromise = (async () => {
+        try {
+          const info = await Backend.InspectSource(torrent ? { torrentName: torrent.name, torrentData: torrent.data } : { url });
+          if (mine !== inspectSeq) return;
+          inspected = info;
+          inspectState = 'ready';
+          const files = info.files || [];
+          if (!files.length) {
+            $('#fileList').innerHTML = `<div class="muted" style="padding:8px 10px">Metadata loaded (${esc(info.name || 'torrent')}). Ready to download.</div>`;
+          } else {
+            $('#fileList').innerHTML = `<label class="head"><input type="checkbox" data-all checked><span>Select files</span><small class="num" data-total></small></label>`
+              + files.map(f => `<label><input type="checkbox" data-file="${f.index}" checked><span>${esc(f.path)}</span><small class="num">${bytes(f.size)}</small></label>`).join('');
+            updateTotal();
+          }
+          $('#fileList').hidden = false;
+        } catch (err) {
+          if (mine !== inspectSeq) return;
+          inspectState = 'error';
+          $('#fileList').innerHTML = `<div class="inline" style="padding:8px 10px;justify-content:space-between">
+            <span class="muted">Could not fetch file list yet (${esc(String(err))}).</span>
+            <button type="button" class="btn small" id="btnRetryInspect">Retry</button>
+          </div>`;
+          const retryBtn = $('#btnRetryInspect');
+          if (retryBtn) retryBtn.onclick = () => inspect();
+          $('#fileList').hidden = false;
+        }
+      })();
+    }, torrent ? 0 : 250);
   }
   const selected = () => $$('#fileList [data-file]:checked').map(c => inspected.files.find(f => f.index === +c.dataset.file));
   function updateTotal() {
@@ -1120,11 +1294,20 @@
         .filter(u => /^https?:\/\//i.test(u));
       const req = { ...common, url, name: $('#inName').value.trim().replace(/[\\/]/g, '_'), mirrorUrls };
       if (torrent || type !== 'http') {
-        if (!inspected) return showError('Still reading the file list. Try again in a moment.');
-        const files = selected();
-        if (!files.length) return showError('Select at least one file.');
-        Object.assign(req, { name: req.name || inspected.name, selectedFiles: files.map(f => f.index),
-          size: files.reduce((s, f) => s + f.size, 0), sequential: $('#inSequential').checked });
+        if (torrent && !inspected && inspectPromise) {
+          await inspectPromise;
+        }
+        if (inspected && inspected.files && inspected.files.length) {
+          const files = selected();
+          if (!files.length) return showError('Select at least one file.');
+          Object.assign(req, { name: req.name || inspected.name, selectedFiles: files.map(f => f.index),
+            size: files.reduce((s, f) => s + f.size, 0), sequential: $('#inSequential').checked });
+        } else if (torrent && !inspected) {
+          return showError('Could not read the .torrent file.');
+        } else {
+          // Magnet metadata still loading or timed out: queue directly so TorrentEngine fetches metadata and starts automatically.
+          Object.assign(req, { sequential: $('#inSequential').checked });
+        }
         if (torrent) Object.assign(req, { torrentName: torrent.name, torrentData: torrent.data });
       }
       requests = [req];
@@ -1257,6 +1440,10 @@
     openNew(norm);
   });
   Backend.on('app:drop-torrent', fileObj => openNewTorrent(fileObj));
+  Backend.on('companion:upload', ({ name }) => {
+    toast('Uploaded from Phone', `Saved ${name} to CompanionUploads/`);
+    refreshCompanionUploads();
+  });
   Backend.on('settings:updated', next => {
     if (!next) return;
     settings = next;
@@ -1361,6 +1548,7 @@
       applyThrottleUI(await Backend.GetThrottleState().catch(() => ({ active: false })));
       onUpdate(await Backend.GetDownloads());
       Backend.start();
+      refreshCompanionUI();
       if (!Backend.isMock) {
         const launchItems = await Backend.ConsumePendingLaunch().catch(() => []);
         if (Array.isArray(launchItems) && launchItems.length) {

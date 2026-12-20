@@ -21,6 +21,71 @@ export namespace app {
 
 }
 
+export namespace companion {
+	
+	export class SharedFile {
+	    id: string;
+	    name: string;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SharedFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.size = source["size"];
+	    }
+	}
+	export class Status {
+	    enabled: boolean;
+	    port: number;
+	    lanIp: string;
+	    url: string;
+	    pin: string;
+	    pinRequired: boolean;
+	    theme: string;
+	    accentColor: string;
+	    autoShutdown: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.port = source["port"];
+	        this.lanIp = source["lanIp"];
+	        this.url = source["url"];
+	        this.pin = source["pin"];
+	        this.pinRequired = source["pinRequired"];
+	        this.theme = source["theme"];
+	        this.accentColor = source["accentColor"];
+	        this.autoShutdown = source["autoShutdown"];
+	    }
+	}
+	export class UploadedFile {
+	    name: string;
+	    size: number;
+	    modTime: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new UploadedFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.size = source["size"];
+	        this.modTime = source["modTime"];
+	    }
+	}
+
+}
+
 export namespace embed {
 	
 	export class FS {
@@ -518,6 +583,9 @@ export namespace types {
 	    autoThrottle: boolean;
 	    throttleLimitKBps: number;
 	    dataCapGB: number;
+	    companionEnabled: boolean;
+	    companionPort: number;
+	    companionPinRequired: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -560,6 +628,9 @@ export namespace types {
 	        this.autoThrottle = source["autoThrottle"];
 	        this.throttleLimitKBps = source["throttleLimitKBps"];
 	        this.dataCapGB = source["dataCapGB"];
+	        this.companionEnabled = source["companionEnabled"];
+	        this.companionPort = source["companionPort"];
+	        this.companionPinRequired = source["companionPinRequired"];
 	    }
 	}
 	export class ThrottleState {

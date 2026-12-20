@@ -18,6 +18,10 @@ export function ConsumePendingLaunch() {
   return window['go']['app']['App']['ConsumePendingLaunch']();
 }
 
+export function DeleteCompanionUpload(arg1) {
+  return window['go']['app']['App']['DeleteCompanionUpload'](arg1);
+}
+
 export function DownloadAndInstallUpdate(arg1) {
   return window['go']['app']['App']['DownloadAndInstallUpdate'](arg1);
 }
@@ -66,6 +70,14 @@ export function GetBoostSpeed() {
   return window['go']['app']['App']['GetBoostSpeed']();
 }
 
+export function GetCompanionQRSVG() {
+  return window['go']['app']['App']['GetCompanionQRSVG']();
+}
+
+export function GetCompanionStatus() {
+  return window['go']['app']['App']['GetCompanionStatus']();
+}
+
 export function GetDefaultSettings() {
   return window['go']['app']['App']['GetDefaultSettings']();
 }
@@ -106,12 +118,28 @@ export function IsMagnetHandlerRegistered() {
   return window['go']['app']['App']['IsMagnetHandlerRegistered']();
 }
 
+export function ListCompanionSharedFiles() {
+  return window['go']['app']['App']['ListCompanionSharedFiles']();
+}
+
+export function ListCompanionUploads() {
+  return window['go']['app']['App']['ListCompanionUploads']();
+}
+
 export function MinimizeToTray() {
   return window['go']['app']['App']['MinimizeToTray']();
 }
 
 export function OnSecondInstance(arg1) {
   return window['go']['app']['App']['OnSecondInstance'](arg1);
+}
+
+export function OpenCompanionUpload(arg1) {
+  return window['go']['app']['App']['OpenCompanionUpload'](arg1);
+}
+
+export function OpenCompanionUploadFolder(arg1) {
+  return window['go']['app']['App']['OpenCompanionUploadFolder'](arg1);
 }
 
 export function OpenDownloadFolder(arg1) {
@@ -150,6 +178,10 @@ export function PauseDownload(arg1) {
   return window['go']['app']['App']['PauseDownload'](arg1);
 }
 
+export function PickAndShareCompanionFile() {
+  return window['go']['app']['App']['PickAndShareCompanionFile']();
+}
+
 export function PrioritizeDownload(arg1, arg2) {
   return window['go']['app']['App']['PrioritizeDownload'](arg1, arg2);
 }
@@ -168,6 +200,10 @@ export function RefreshTaskURL(arg1, arg2) {
 
 export function RegisterMagnetHandler() {
   return window['go']['app']['App']['RegisterMagnetHandler']();
+}
+
+export function RemoveCompanionSharedFile(arg1) {
+  return window['go']['app']['App']['RemoveCompanionSharedFile'](arg1);
 }
 
 export function RemoveDownload(arg1, arg2) {
@@ -194,6 +230,10 @@ export function RetryDownload(arg1) {
   return window['go']['app']['App']['RetryDownload'](arg1);
 }
 
+export function RotateCompanionPIN() {
+  return window['go']['app']['App']['RotateCompanionPIN']();
+}
+
 export function SaveSettings(arg1) {
   return window['go']['app']['App']['SaveSettings'](arg1);
 }
@@ -204,6 +244,14 @@ export function SelectFolder(arg1) {
 
 export function SetBoostSpeed(arg1) {
   return window['go']['app']['App']['SetBoostSpeed'](arg1);
+}
+
+export function SetCompanionEnabled(arg1, arg2) {
+  return window['go']['app']['App']['SetCompanionEnabled'](arg1, arg2);
+}
+
+export function SetCompanionPinRequired(arg1) {
+  return window['go']['app']['App']['SetCompanionPinRequired'](arg1);
 }
 
 export function SetExtensionFS(arg1) {
@@ -220,6 +268,10 @@ export function SetOneTimeShutdown(arg1) {
 
 export function SetTrayIcon(arg1) {
   return window['go']['app']['App']['SetTrayIcon'](arg1);
+}
+
+export function ShareCompanionFile(arg1) {
+  return window['go']['app']['App']['ShareCompanionFile'](arg1);
 }
 
 export function TryForwardToRunningInstance(arg1) {

@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Argon Phone Companion</title>
+<style>
+  :root{
+    --bg:#0d1017;--surface:#151a24;--surface-2:#1d2432;--border:#283142;
+    --text:#edf1f8;--muted:#8f9ab0;--acc:#3b6cf6;--acc-soft:rgba(59,108,246,.16);--green:#16a34a;--red:#ef4444;
+  }
+  :root[data-theme="light"]{
+    --bg:#f4f6fa;--surface:#ffffff;--surface-2:#edf1f7;--border:#dce3ee;
+    --text:#131926;--muted:#5e6a82;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{position:sticky;top:0;z-index:10;background:var(--surface);border-bottom:1px solid var(--border);padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+  header h1{margin:0;font-size:16px;font-weight:700}
+  .pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--surface-2);color:var(--muted);border:1px solid var(--border)}
+  .pill.ok{color:var(--green);border-color:color-mix(in srgb,var(--green) 45%,transparent)}
+  main{max-width:680px;margin:0 auto;padding:14px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px}
+  .auth-card{max-width:360px;margin:40px auto;text-align:center}
+  input[type=text],input[type=password]{width:100%;height:42px;padding:0 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font:inherit;outline:none}
+  input:focus{border-color:var(--acc)}
+  .pin-input{text-align:center;font-size:22px;letter-spacing:6px;font-weight:700;margin:12px 0}
+  .row{display:flex;gap:8px;align-items:center}
+  .btn{height:38px;padding:0 14px;border-radius:9px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  .btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+  .btn.danger{color:var(--red)}
+  .btn.small{height:32px;padding:0 10px;font-size:12px}
+  .tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px}
+  .tab{height:36px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font:inherit;font-weight:600;cursor:pointer;font-size:13px}
+  .tab.active{background:var(--acc);border-color:var(--acc);color:#fff}
+  .task{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px}
+  .t-title{font-weight:600;word-break:break-word;margin-bottom:6px}
+  .t-meta{display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--muted);margin-bottom:8px}
+  .bar{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-bottom:8px}
+  .bar>i{display:block;height:100%;background:var(--acc);width:0;transition:width .25s}
+  .t-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .err{color:var(--red);font-size:12px;margin-top:8px}
+  .okmsg{color:var(--green);font-size:12px;margin-top:8px}
+  .empty{text-align:center;color:var(--muted);padding:24px 12px}
+  .sec-title{margin:0 0 8px;font-size:14px;font-weight:700}
+  .switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer}
+  .switch-row small{display:block;color:var(--muted);font-size:12px}
+  .switch-row input{appearance:none;width:40px;height:22px;border-radius:99px;background:var(--surface-2);border:1px solid var(--border);position:relative;cursor:pointer;flex:none;transition:background .15s,border-color .15s}
+  .switch-row input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+  .switch-row input:checked{background:var(--acc);border-color:var(--acc)}
+  .switch-row input:checked::after{transform:translateX(18px)}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Argon Companion</h1>
+  <div class="row">
+    <span class="pill" id="ssePill">Connecting</span>
+    <button class="btn small" id="btnLogout" hidden>Lock</button>
+  </div>
+</header>
+<main>
+  <section id="authView" class="card auth-card" hidden>
+    <h2 style="margin:0 0 6px">Enter 6-Digit PIN</h2>
+    <p style="margin:0;color:var(--muted);font-size:13px">Shown in Argon Desktop &rarr; Phone Companion</p>
+    <form id="loginForm">
+      <input class="pin-input" id="pinInput" type="password" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
+      <button class="btn primary" style="width:100%" type="submit">Unlock</button>
+      <div class="err" id="authErr" hidden></div>
+    </form>
+  </section>
+
+  <section id="appView" hidden>
+    <form class="card" id="addForm">
+      <div class="row">
+        <input id="urlInput" type="text" placeholder="Paste HTTP/HTTPS or magnet:? link…" autocomplete="off">
+        <button class="btn primary" type="submit">Add</button>
+      </div>
+      <div class="err" id="addErr" hidden></div>
+    </form>
+
+    <div class="card">
+      <label class="switch-row">
+        <span><b>Shutdown PC when all finish</b><small>Syncs directly with desktop Auto-Shutdown setting</small></span>
+        <input type="checkbox" id="autoShutdownToggle">
+      </label>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="active">Active (<span id="cntActive">0</span>)</button>
+      <button class="tab" data-tab="completed">Done (<span id="cntDone">0</span>)</button>
+      <button class="tab" data-tab="transfers">Files (<span id="cntShared">0</span>)</button>
+    </div>
+
+    <div id="taskList"></div>
+
+    <div id="transfersView" hidden>
+      <div class="card">
+        <h3 class="sec-title">Upload to PC (CompanionUploads/)</h3>
+        <form id="uploadForm" class="row">
+          <input id="uploadInput" type="file" style="flex:1;min-width:0">
+          <button class="btn primary" id="btnUpload" type="submit">Upload</button>
+        </form>
+        <div class="bar" id="upBarWrap" hidden style="margin-top:10px"><i id="upBar"></i></div>
+        <div id="upMsg" hidden></div>
+      </div>
+
+      <div class="card">
+        <h3 class="sec-title">Shared from PC</h3>
+        <div id="sharedList"></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const taskCards = new Map();
+  let tasks = [], shared = [], tab = 'active', es = null, pinRequired = false;
+
+  const bytes = b => {
+    if (!Number.isFinite(b) || b <= 0) return '0 B';
+    const u = ['B','KB','MB','GB','TB'], i = Math.min(4, Math.floor(Math.log(b)/Math.log(1024)));
+    return (b / 1024**i).toFixed(i > 1 ? 1 : 0) + ' ' + u[i];
+  };
+  const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function applyTheme(cfg) {
+    if (!cfg) return;
+    if (cfg.theme === 'light' || cfg.theme === 'dark') {
+      document.documentElement.dataset.theme = cfg.theme;
+    }
+    if (cfg.accentColor && /^#[0-9a-f]{3,6}$/i.test(cfg.accentColor)) {
+      document.documentElement.style.setProperty('--acc', cfg.accentColor);
+      document.documentElement.style.setProperty('--acc-soft', `color-mix(in srgb, ${cfg.accentColor} 16%, transparent)`);
+    }
+    if (typeof cfg.autoShutdown === 'boolean' && $('#autoShutdownToggle')) {
+      $('#autoShutdownToggle').checked = cfg.autoShutdown;
+    }
+  }
+
+  function showAuth(msg = '') {
+    if (es) { es.close(); es = null; }
+    $('#authView').hidden = false;
+    $('#appView').hidden = true;
+    $('#btnLogout').hidden = true;
+    $('#ssePill').textContent = 'Locked';
+    $('#ssePill').classList.remove('ok');
+    if (msg) { $('#authErr').textContent = msg; $('#authErr').hidden = false; }
+  }
+
+  function showApp() {
+    $('#authView').hidden = true;
+    $('#appView').hidden = false;
+    $('#btnLogout').hidden = !pinRequired;
+    $('#authErr').hidden = true;
+    connectSSE();
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { credentials: 'same-origin', ...opts });
+    if (res.status === 401) { pinRequired = true; showAuth(); throw new Error('Unauthorized'); }
+    return res;
+  }
+
+  function render() {
+    const active = tasks.filter(t => t.status !== 'completed' && t.status !== 'seeding');
+    const done = tasks.filter(t => t.status === 'completed' || t.status === 'seeding');
+    $('#cntActive').textContent = active.length;
+    $('#cntDone').textContent = done.length;
+    $('#cntShared').textContent = shared.length;
+
+    const isTransfers = tab === 'transfers';
+    $('#taskList').hidden = isTransfers;
+    $('#transfersView').hidden = !isTransfers;
+    if (isTransfers) {
+      const sbox = $('#sharedList');
+      if (!shared.length) {
+        sbox.innerHTML = '<div class="empty">No files shared from PC yet.</div>';
+      } else {
+        sbox.innerHTML = shared.map(f => `<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+          <div style="min-width:0"><div class="t-title" style="margin:0">${esc(f.name)}</div><div class="t-meta" style="margin:0">${bytes(f.size)}</div></div>
+          <a class="btn small primary" href="/api/shared/${encodeURIComponent(f.id)}/pull" download>Save to Phone</a>
+        </div>`).join('');
+      }
+      return;
+    }
+
+    const list = tab === 'active' ? active : done;
+    const box = $('#taskList');
+    const keep = new Set(list.map(t => t.id));
+    for (const [id, c] of taskCards) {
+      if (!keep.has(id)) { c.el.remove(); taskCards.delete(id); }
+    }
+    let emptyEl = box.querySelector('.empty');
+    if (!list.length) {
+      if (!emptyEl) {
+        emptyEl = document.createElement('div');
+        emptyEl.className = 'empty';
+        box.appendChild(emptyEl);
+      }
+      emptyEl.textContent = tab === 'active' ? 'No active downloads.' : 'No completed downloads yet.';
+      return;
+    }
+    if (emptyEl) emptyEl.remove();
+
+    const buildActs = t => {
+      let btns = '';
+      if (t.status === 'downloading' || t.status === 'queued' || t.status === 'reconnecting') {
+        btns += `<button class="btn small" data-act="pause" data-id="${esc(t.id)}">Pause</button>`;
+      } else if (t.status === 'paused' || t.status === 'failed') {
+        btns += `<button class="btn small primary" data-act="resume" data-id="${esc(t.id)}">Resume</button>`;
+      }
+      if (t.canPull) {
+        btns += `<a class="btn small primary" href="/api/tasks/${encodeURIComponent(t.id)}/pull" download>Save to Phone</a>`;
+      }
+      return btns + `<button class="btn small danger" data-act="delete" data-id="${esc(t.id)}">Delete</button>`;
+    };
+
+    let prev = null;
+    for (const t of list) {
+      let c = taskCards.get(t.id);
+      if (!c) {
+        const el = document.createElement('article');
+        el.className = 'task';
+        el.dataset.id = t.id;
+        el.innerHTML = `<div class="t-title"></div><div class="t-meta"></div><div class="bar"><i></i></div><div class="t-actions"></div>`;
+        c = {
+          el,
+          title: el.querySelector('.t-title'),
+          meta: el.querySelector('.t-meta'),
+          bar: el.querySelector('.bar>i'),
+          acts: el.querySelector('.t-actions'),
+          actKey: ''
+        };
+        taskCards.set(t.id, c);
+      }
+      const pct = t.size > 0 ? Math.min(100, (t.downloaded / t.size) * 100) : (t.status === 'completed' ? 100 : 0);
+      const spd = t.status === 'downloading' ? ` \u00b7 ${(t.speed / 1048576).toFixed(2)} MB/s` : '';
+      const sz = t.size > 0 ? `${bytes(t.downloaded)} / ${bytes(t.size)}` : bytes(t.downloaded);
+      if (c.title.textContent !== t.name) c.title.textContent = t.name;
+      c.meta.innerHTML = `<span>${esc(t.status)}</span><span>${sz}${spd}</span><span>${pct.toFixed(1)}%</span>`;
+      c.bar.style.width = pct.toFixed(1) + '%';
+      const aKey = `${t.status}:${Boolean(t.canPull)}`;
+      if (c.actKey !== aKey) {
+        c.acts.innerHTML = buildActs(t);
+        c.actKey = aKey;
+      }
+      const expected = prev ? prev.nextElementSibling : box.firstElementChild;
+      if (expected !== c.el) box.insertBefore(c.el, expected);
+      prev = c.el;
+    }
+  }
+
+  async function loadTasks() {
+    const res = await api('/api/tasks');
+    if (res.ok) { tasks = await res.json(); render(); }
+  }
+  async function loadShared() {
+    const res = await api('/api/shared');
+    if (res.ok) { shared = await res.json(); render(); }
+  }
+
+  function connectSSE() {
+    if (es) es.close();
+    es = new EventSource('/api/events');
+    es.onopen = () => { $('#ssePill').textContent = 'Live'; $('#ssePill').classList.add('ok'); };
+    es.onerror = () => { $('#ssePill').textContent = 'Reconnecting…'; $('#ssePill').classList.remove('ok'); };
+    const onTaskEvt = e => {
+      try { const d = JSON.parse(e.data); if (Array.isArray(d)) { tasks = d; render(); } } catch (_) {}
+    };
+    es.addEventListener('task_updated', onTaskEvt);
+    es.addEventListener('task_completed', onTaskEvt);
+    es.addEventListener('queue_changed', onTaskEvt);
+    es.addEventListener('shared_changed', e => {
+      try { const d = JSON.parse(e.data); if (Array.isArray(d)) { shared = d; render(); } } catch (_) {}
+    });
+    es.addEventListener('theme_changed', e => {
+      try { applyTheme(JSON.parse(e.data)); } catch (_) {}
+    });
+    es.addEventListener('auto_shutdown_changed', e => {
+      try {
+        const d = JSON.parse(e.data);
+        if (typeof d.autoShutdown === 'boolean') $('#autoShutdownToggle').checked = d.autoShutdown;
+      } catch (_) {}
+    });
+    es.addEventListener('auth_mode_changed', async e => {
+      try {
+        const d = JSON.parse(e.data);
+        pinRequired = Boolean(d.pinRequired);
+        $('#btnLogout').hidden = !pinRequired;
+        if (pinRequired) {
+          await loadTasks().catch(() => {});
+        }
+      } catch (_) {}
+    });
+  }
+
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault();
+    $('#authErr').hidden = true;
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      credentials: 'same-origin',
+      body: JSON.stringify({ pin: $('#pinInput').value.trim() })
+    });
+    if (!res.ok) {
+      $('#authErr').textContent = (await res.text()) || 'Invalid PIN';
+      $('#authErr').hidden = false;
+      return;
+    }
+    $('#pinInput').value = '';
+    showApp();
+    await Promise.all([loadTasks(), loadShared()]);
+  };
+
+  $('#btnLogout').onclick = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    showAuth();
+  };
+
+  $('#addForm').onsubmit = async e => {
+    e.preventDefault();
+    $('#addErr').hidden = true;
+    const url = $('#urlInput').value.trim();
+    if (!url) return;
+    const res = await api('/api/tasks/add', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ url })
+    });
+    if (!res.ok) {
+      $('#addErr').textContent = await res.text();
+      $('#addErr').hidden = false;
+      return;
+    }
+    $('#urlInput').value = '';
+    await loadTasks();
+  };
+
+  $('#autoShutdownToggle').onchange = async () => {
+    const el = $('#autoShutdownToggle');
+    const desired = el.checked;
+    el.disabled = true;
+    try {
+      const res = await api('/api/settings/auto-shutdown', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ enabled: desired })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const out = await res.json();
+      el.checked = Boolean(out.autoShutdown);
+    } catch (_) {
+      el.checked = !desired;
+    } finally {
+      el.disabled = false;
+    }
+  };
+
+  $('#uploadForm').onsubmit = e => {
+    e.preventDefault();
+    const file = $('#uploadInput').files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    const barWrap = $('#upBarWrap'), bar = $('#upBar'), msg = $('#upMsg'), btn = $('#btnUpload');
+    barWrap.hidden = false; bar.style.width = '0%'; msg.hidden = true; btn.disabled = true;
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files/upload', true);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = ev => {
+      if (ev.lengthComputable) bar.style.width = Math.min(100, (ev.loaded / ev.total) * 100).toFixed(1) + '%';
+    };
+    xhr.onload = () => {
+      btn.disabled = false;
+      if (xhr.status === 401) { showAuth(); return; }
+      msg.hidden = false;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        bar.style.width = '100%';
+        msg.className = 'okmsg';
+        msg.textContent = `Uploaded ${file.name} to CompanionUploads/`;
+        $('#uploadForm').reset();
+      } else {
+        msg.className = 'err';
+        msg.textContent = xhr.responseText || 'Upload failed';
+      }
+    };
+    xhr.onerror = () => {
+      btn.disabled = false;
+      msg.hidden = false; msg.className = 'err'; msg.textContent = 'Network error during upload';
+    };
+    xhr.send(fd);
+  };
+
+  document.querySelector('.tabs').onclick = e => {
+    const b = e.target.closest('.tab');
+    if (!b) return;
+    tab = b.dataset.tab;
+    document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === b));
+    render();
+  };
+
+  $('#taskList').onclick = async e => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const { act, id } = btn.dataset;
+    if (act === 'delete') {
+      await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } else {
+      await api(`/api/tasks/${encodeURIComponent(id)}/${act}`, { method: 'POST' });
+    }
+    await loadTasks();
+  };
+
+  (async () => {
+    try {
+      const cfg = await (await fetch('/api/config', { cache: 'no-store' })).json();
+      pinRequired = Boolean(cfg.pinRequired);
+      applyTheme(cfg);
+    } catch (_) {}
+    try {
+      await Promise.all([loadTasks(), loadShared()]);
+      showApp();
+    } catch (_) {
+      showAuth();
+    }
+  })();
+})();
+</script>
+</body>
+</html>

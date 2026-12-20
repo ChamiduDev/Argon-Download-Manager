@@ -3,6 +3,7 @@
 import {types} from '../models';
 import {system} from '../models';
 import {app} from '../models';
+import {companion} from '../models';
 import {options} from '../models';
 import {embed} from '../models';
 
@@ -13,6 +14,8 @@ export function CancelShutdown():Promise<void>;
 export function CheckForUpdates():Promise<system.UpdateInfo>;
 
 export function ConsumePendingLaunch():Promise<Array<app.LaunchItem>>;
+
+export function DeleteCompanionUpload(arg1:string):Promise<Array<companion.UploadedFile>>;
 
 export function DownloadAndInstallUpdate(arg1:string):Promise<void>;
 
@@ -38,6 +41,10 @@ export function GetBandwidthStats(arg1:string):Promise<types.BandwidthStats>;
 
 export function GetBoostSpeed():Promise<boolean>;
 
+export function GetCompanionQRSVG():Promise<string>;
+
+export function GetCompanionStatus():Promise<companion.Status>;
+
 export function GetDefaultSettings():Promise<types.Settings>;
 
 export function GetDownloads():Promise<Array<types.Download>>;
@@ -58,9 +65,17 @@ export function InspectSource(arg1:types.InspectRequest):Promise<types.InspectRe
 
 export function IsMagnetHandlerRegistered():Promise<boolean>;
 
+export function ListCompanionSharedFiles():Promise<Array<companion.SharedFile>>;
+
+export function ListCompanionUploads():Promise<Array<companion.UploadedFile>>;
+
 export function MinimizeToTray():Promise<void>;
 
 export function OnSecondInstance(arg1:options.SecondInstanceData):Promise<void>;
+
+export function OpenCompanionUpload(arg1:string):Promise<void>;
+
+export function OpenCompanionUploadFolder(arg1:string):Promise<void>;
 
 export function OpenDownloadFolder(arg1:string):Promise<void>;
 
@@ -80,6 +95,8 @@ export function PauseAll():Promise<void>;
 
 export function PauseDownload(arg1:string):Promise<void>;
 
+export function PickAndShareCompanionFile():Promise<Array<companion.SharedFile>>;
+
 export function PrioritizeDownload(arg1:string,arg2:string):Promise<void>;
 
 export function QuitApp():Promise<void>;
@@ -89,6 +106,8 @@ export function RefreshLink(arg1:string,arg2:string):Promise<void>;
 export function RefreshTaskURL(arg1:string,arg2:string):Promise<void>;
 
 export function RegisterMagnetHandler():Promise<void>;
+
+export function RemoveCompanionSharedFile(arg1:string):Promise<Array<companion.SharedFile>>;
 
 export function RemoveDownload(arg1:string,arg2:boolean):Promise<void>;
 
@@ -102,11 +121,17 @@ export function ResumeDownload(arg1:string):Promise<void>;
 
 export function RetryDownload(arg1:string):Promise<void>;
 
+export function RotateCompanionPIN():Promise<companion.Status>;
+
 export function SaveSettings(arg1:types.Settings):Promise<types.Settings>;
 
 export function SelectFolder(arg1:string):Promise<string>;
 
 export function SetBoostSpeed(arg1:boolean):Promise<void>;
+
+export function SetCompanionEnabled(arg1:boolean,arg2:number):Promise<companion.Status>;
+
+export function SetCompanionPinRequired(arg1:boolean):Promise<companion.Status>;
 
 export function SetExtensionFS(arg1:embed.FS):Promise<void>;
 
@@ -115,6 +140,8 @@ export function SetInitialArgs(arg1:Array<string>):Promise<void>;
 export function SetOneTimeShutdown(arg1:boolean):Promise<void>;
 
 export function SetTrayIcon(arg1:Array<number>):Promise<void>;
+
+export function ShareCompanionFile(arg1:string):Promise<Array<companion.SharedFile>>;
 
 export function TryForwardToRunningInstance(arg1:Array<string>):Promise<boolean>;
 

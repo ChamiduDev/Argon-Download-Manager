@@ -20,12 +20,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"flashget-go/internal/companion"
 	"flashget-go/internal/engine"
 	"flashget-go/internal/scheduler"
 	"flashget-go/internal/storage"
@@ -38,8 +40,9 @@ type App struct {
 	cancel   context.CancelFunc
 	store    *storage.Store
 	mgr      *engine.Manager
-	extSrv   *system.ExtensionServer
-	shutdown *system.ShutdownCoordinator
+	extSrv       *system.ExtensionServer
+	companionSrv *companion.Server
+	shutdown     *system.ShutdownCoordinator
 	logPath  string
 	logFile  *os.File
 	extFS        embed.FS
@@ -49,8 +52,11 @@ type App struct {
 	ipcListener  net.Listener
 	ipcPortPath  string
 	initialArgs  []string
-	quitting     atomic.Bool
-	hiddenToTray atomic.Bool
+	quitting         atomic.Bool
+	hiddenToTray     atomic.Bool
+	saveDir          atomic.Value // string; cached so Emit* never re-enters mgr.mu
+	companionSigMu   sync.Mutex
+	lastCompanionSig string
 }
 
 func New() *App {
@@ -283,10 +289,6 @@ func (a *App) Startup(ctx context.Context) {
 	if err != nil {
 		cfg = types.DefaultSettings()
 	}
-	if regStartup, err := system.IsLaunchAtStartup(); err == nil && cfg.LaunchAtStartup != regStartup {
-		cfg.LaunchAtStartup = regStartup
-		_ = store.SaveSettings(cfg)
-	}
 
 	mgr, err := engine.NewManager(a.ctx, store, cfg, a)
 	if err != nil {
@@ -356,6 +358,50 @@ func (a *App) Startup(ctx context.Context) {
 	})
 	a.extSrv.Start(cfg.ExtPort)
 
+	a.companionSrv = companion.NewServer(companion.Callbacks{
+		ListDownloads: func() []types.Download { return a.mgr.ListDownloads() },
+		AddDownload: func(rawURL string) (types.AddResult, error) {
+			res, err := a.mgr.AddDownloads([]types.Request{{
+				URL: rawURL,
+				Dir: a.mgr.Settings().SaveDir,
+			}})
+			return res, err
+		},
+		Pause:  func(id string) error { return a.mgr.PauseDownload(id) },
+		Resume: func(id string) error { return a.mgr.ResumeDownload(id) },
+		Delete: func(id string) error { return a.mgr.RemoveDownload(id, false) },
+		GetTask: func(id string) (types.Download, bool) {
+			for _, d := range a.mgr.ListDownloads() {
+				if d.ID == id {
+					return d, true
+				}
+			}
+			return types.Download{}, false
+		},
+		SaveDir: func() string { return a.mgr.Settings().SaveDir },
+		OnUpload: func(name, path string) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "companion:upload", map[string]string{"name": name, "path": path})
+			}
+		},
+		SetAutoShutdown: func(enabled bool) error {
+			if a.mgr == nil {
+				return errors.New("manager not initialized")
+			}
+			cfg := a.mgr.Settings()
+			cfg.AutoShutdown = enabled
+			return a.mgr.UpdateSettings(cfg)
+		},
+	})
+	theme, accent := resolveThemeAndAccent(cfg)
+	a.saveDir.Store(cfg.SaveDir)
+	a.companionSrv.SetTheme(theme, accent)
+	a.companionSrv.SetAutoShutdown(cfg.AutoShutdown)
+	a.companionSrv.SetPinRequired(cfg.CompanionPinRequired)
+	if cfg.CompanionEnabled {
+		_ = a.companionSrv.SetEnabled(true, cfg.CompanionPort)
+	}
+
 	a.stopTray = system.StartTray(
 		a.trayIcon,
 		system.TrayCallbacks{
@@ -366,11 +412,22 @@ func (a *App) Startup(ctx context.Context) {
 		},
 	)
 
+	go func() {
+		if regStartup, err := system.IsLaunchAtStartup(); err == nil {
+			cur := a.mgr.Settings()
+			if cur.LaunchAtStartup != regStartup {
+				cur.LaunchAtStartup = regStartup
+				_ = a.mgr.UpdateSettings(cur)
+			}
+		}
+	}()
+
 	go scheduler.Run(a.ctx, scheduler.Callbacks{
-		GetSettings: func() types.Settings { return a.mgr.Settings() },
-		OnStartAll:  func() { _ = a.mgr.ResumeAll() },
-		OnStopAll:   func() { _ = a.mgr.PauseAll() },
-		OnTick:      func(nowMs int64) { a.mgr.CheckScheduleTick(nowMs) },
+		GetSettings:  func() types.Settings { return a.mgr.Settings() },
+		OnStartAll:   func() { _ = a.mgr.ResumeAll() },
+		OnStopAll:    func() { _ = a.mgr.PauseAll() },
+		HasScheduled: func() bool { return a.mgr.HasScheduledTasks() },
+		OnTick:       func(nowMs int64) { a.mgr.CheckScheduleTick(nowMs) },
 	})
 
 	go a.clipboardLoop()
@@ -389,7 +446,7 @@ func (a *App) throttleLoop() {
 			if a.mgr == nil {
 				continue
 			}
-			if !a.mgr.Settings().AutoThrottle {
+			if !a.mgr.Settings().AutoThrottle || !a.mgr.HasActiveDownloads() {
 				a.mgr.ApplyAutoThrottle(false, "")
 				continue
 			}
@@ -476,6 +533,9 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.extSrv != nil {
 		a.extSrv.Stop()
 	}
+	if a.companionSrv != nil {
+		a.companionSrv.Stop()
+	}
 	if a.mgr != nil {
 		a.mgr.Close()
 	}
@@ -520,19 +580,46 @@ func (a *App) clipboardLoop() {
 
 /* ---------- EventEmitter implementation ---------- */
 
+func (a *App) cachedSaveDir() string {
+	if v := a.saveDir.Load(); v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
 func (a *App) EmitDownloadsUpdate(list []types.Download) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "downloads:update", list)
 	}
 	active := 0
 	var downBps float64
+	var sigBuilder strings.Builder
 	for _, d := range list {
 		if d.Status == types.StatusDownloading || d.Status == types.StatusReconnecting {
 			active++
 			downBps += d.Speed
 		}
+		sigBuilder.WriteString(d.ID)
+		sigBuilder.WriteByte(':')
+		sigBuilder.WriteString(d.Status)
+		sigBuilder.WriteByte(';')
 	}
 	system.UpdateTrayHUD(active, downBps)
+	if a.companionSrv != nil {
+		sig := sigBuilder.String()
+		a.companionSigMu.Lock()
+		evtName := "task_updated"
+		if sig != a.lastCompanionSig {
+			a.lastCompanionSig = sig
+			evtName = "queue_changed"
+		}
+		a.companionSigMu.Unlock()
+		if data, err := json.Marshal(a.companionSrv.BuildTaskViewsFrom(list, a.cachedSaveDir())); err == nil {
+			a.companionSrv.BroadcastEvent(evtName, data)
+		}
+	}
 }
 
 func (a *App) EmitDownloadCompleted(d types.Download) {
@@ -571,9 +658,32 @@ func (a *App) EmitOneTimeShutdown(enabled bool) {
 	}
 }
 
+func resolveThemeAndAccent(cfg types.Settings) (string, string) {
+	theme := cfg.Theme
+	if theme != "light" && theme != "dark" {
+		theme = "dark"
+	}
+	accent := cfg.AccentColor
+	if cfg.AccentMode == "system" {
+		if sysCol, err := system.GetAccentColor(); err == nil && sysCol != "" {
+			accent = sysCol
+		}
+	}
+	if accent == "" {
+		accent = "#3b6cf6"
+	}
+	return theme, accent
+}
+
 func (a *App) EmitSettingsUpdated(cfg types.Settings) {
+	a.saveDir.Store(cfg.SaveDir)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "settings:updated", cfg)
+	}
+	if a.companionSrv != nil {
+		theme, accent := resolveThemeAndAccent(cfg)
+		a.companionSrv.SetTheme(theme, accent)
+		a.companionSrv.SetAutoShutdown(cfg.AutoShutdown)
 	}
 }
 
@@ -752,6 +862,144 @@ func (a *App) UnregisterMagnetHandler() error {
 
 func (a *App) IsMagnetHandlerRegistered() bool {
 	return system.IsMagnetHandlerRegistered()
+}
+
+func (a *App) SetCompanionEnabled(enabled bool, port int) (companion.Status, error) {
+	if a.companionSrv == nil {
+		return companion.Status{}, errors.New("companion server not initialized")
+	}
+	if err := a.companionSrv.SetEnabled(enabled, port); err != nil {
+		return a.companionSrv.Status(), err
+	}
+	st := a.companionSrv.Status()
+	if a.mgr != nil {
+		cfg := a.mgr.Settings()
+		cfg.CompanionEnabled = st.Enabled
+		cfg.CompanionPort = st.Port
+		_ = a.mgr.UpdateSettings(cfg)
+	}
+	return st, nil
+}
+
+func (a *App) SetCompanionPinRequired(required bool) (companion.Status, error) {
+	if a.companionSrv == nil {
+		return companion.Status{}, errors.New("companion server not initialized")
+	}
+	st := a.companionSrv.SetPinRequired(required)
+	if a.mgr != nil {
+		cfg := a.mgr.Settings()
+		cfg.CompanionPinRequired = required
+		_ = a.mgr.UpdateSettings(cfg)
+	}
+	return st, nil
+}
+
+func (a *App) GetCompanionStatus() companion.Status {
+	if a.companionSrv == nil {
+		return companion.Status{Port: companion.DefaultPort}
+	}
+	return a.companionSrv.Status()
+}
+
+func (a *App) RotateCompanionPIN() companion.Status {
+	if a.companionSrv == nil {
+		return companion.Status{Port: companion.DefaultPort}
+	}
+	return a.companionSrv.RotatePIN()
+}
+
+func (a *App) GetCompanionQRSVG() (string, error) {
+	if a.companionSrv == nil {
+		return "", errors.New("companion server not initialized")
+	}
+	return a.companionSrv.QRSVG()
+}
+
+func (a *App) PickAndShareCompanionFile() ([]companion.SharedFile, error) {
+	if a.companionSrv == nil {
+		return nil, errors.New("companion server not initialized")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select file to share with Phone Companion",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(path) == "" {
+		return a.companionSrv.ListSharedFiles(), nil
+	}
+	return a.companionSrv.ShareFile(path)
+}
+
+func (a *App) ShareCompanionFile(path string) ([]companion.SharedFile, error) {
+	if a.companionSrv == nil {
+		return nil, errors.New("companion server not initialized")
+	}
+	return a.companionSrv.ShareFile(path)
+}
+
+func (a *App) ListCompanionSharedFiles() []companion.SharedFile {
+	if a.companionSrv == nil {
+		return []companion.SharedFile{}
+	}
+	return a.companionSrv.ListSharedFiles()
+}
+
+func (a *App) RemoveCompanionSharedFile(id string) []companion.SharedFile {
+	if a.companionSrv == nil {
+		return []companion.SharedFile{}
+	}
+	return a.companionSrv.RemoveSharedFile(id)
+}
+
+func (a *App) ListCompanionUploads() []companion.UploadedFile {
+	if a.mgr == nil {
+		return []companion.UploadedFile{}
+	}
+	return companion.ListUploadedFiles(a.mgr.Settings().SaveDir)
+}
+
+func (a *App) OpenCompanionUpload(name string) error {
+	if a.mgr == nil {
+		return errors.New("manager not initialized")
+	}
+	p, err := system.ResolveSafePath(a.mgr.Settings().SaveDir, "CompanionUploads", name)
+	if err != nil {
+		return err
+	}
+	return system.OpenFile(p)
+}
+
+func (a *App) OpenCompanionUploadFolder(name string) error {
+	if a.mgr == nil {
+		return errors.New("manager not initialized")
+	}
+	saveDir := a.mgr.Settings().SaveDir
+	if strings.TrimSpace(name) == "" {
+		upDir := filepath.Join(saveDir, "CompanionUploads")
+		_ = os.MkdirAll(upDir, 0o755)
+		return system.OpenFolder(upDir)
+	}
+	p, err := system.ResolveSafePath(saveDir, "CompanionUploads", name)
+	if err != nil {
+		return err
+	}
+	return system.OpenFolder(p)
+}
+
+func (a *App) DeleteCompanionUpload(name string) ([]companion.UploadedFile, error) {
+	if a.mgr == nil {
+		return []companion.UploadedFile{}, errors.New("manager not initialized")
+	}
+	saveDir := a.mgr.Settings().SaveDir
+	p, err := system.ResolveSafePath(saveDir, "CompanionUploads", name)
+	if err != nil {
+		return companion.ListUploadedFiles(saveDir), err
+	}
+	if err := os.Remove(p); err != nil {
+		return companion.ListUploadedFiles(saveDir), err
+	}
+	return companion.ListUploadedFiles(saveDir), nil
 }
 
 func (a *App) RemoveDownload(id string, deleteFiles bool) error {

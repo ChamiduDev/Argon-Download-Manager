@@ -194,6 +194,13 @@ func (ms *mirrorSelector) recordFailureAndMaybeSwitch(ctx context.Context, requi
 	return "", false
 }
 
+var bufPool64K = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
 var httpClient = &http.Client{
 	Timeout: 0, // Per-request cancellation via context
 	Transport: &http.Transport{
@@ -613,8 +620,21 @@ func downloadSegmentAttempt(
 		return 0, fmt.Errorf("server ignored Range header (HTTP 200)")
 	}
 
-	buf := make([]byte, 32*1024)
-	var totalWritten int64
+	bufPtr := bufPool64K.Get().(*[]byte)
+	buf := *bufPtr
+	defer bufPool64K.Put(bufPtr)
+
+	var totalWritten, pendingProg int64
+	lastProg := time.Now()
+	flushProgress := func(force bool) {
+		if onProgress != nil && pendingProg > 0 && (force || pendingProg >= 256*1024 || time.Since(lastProg) >= 50*time.Millisecond) {
+			onProgress(segIdx, pendingProg)
+			pendingProg = 0
+			lastProg = time.Now()
+		}
+	}
+	defer flushProgress(true)
+
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
@@ -632,9 +652,8 @@ func downloadSegmentAttempt(
 			}
 			writePos += int64(n)
 			totalWritten += int64(n)
-			if onProgress != nil {
-				onProgress(segIdx, int64(n))
-			}
+			pendingProg += int64(n)
+			flushProgress(false)
 		}
 		if readErr != nil {
 			if stalled.Load() {
