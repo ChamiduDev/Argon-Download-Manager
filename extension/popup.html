@@ -46,7 +46,7 @@
   }
   .card-title { font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: center; justify-content: space-between; }
   label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-  input[type=text], input[type=number], textarea {
+  input[type=text], input[type=password], input[type=number], textarea {
     width: 100%;
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -159,6 +159,9 @@
         <input type="number" id="minSizeMB" min="0" step="1">
       </label>
     </div>
+    <label class="field">Bridge secret token (from Argon Settings)
+      <input type="password" id="bridgeToken" placeholder="Paste token from Settings -> Browser & System">
+    </label>
     <label class="field">Bypass domains (one per line)
       <textarea id="bypassDomains" rows="2" placeholder="example.com&#10;cdn.internal.net"></textarea>
     </label>

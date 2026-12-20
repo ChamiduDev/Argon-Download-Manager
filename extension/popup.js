@@ -4,6 +4,7 @@ const $ = s => document.querySelector(s);
 
 const DEFAULTS = {
   port: 6800,
+  token: '',
   autoCatch: true,
   mediaSniffer: false,
   minSizeMB: 0,
@@ -28,6 +29,7 @@ async function refreshStatus() {
 async function loadConfig() {
   const cfg = await chrome.storage.local.get(DEFAULTS);
   $('#port').value = cfg.port || 6800;
+  $('#bridgeToken').value = cfg.token || '';
   $('#autoCatch').checked = Boolean(cfg.autoCatch);
   $('#mediaSniffer').checked = Boolean(cfg.mediaSniffer);
   $('#minSizeMB').value = cfg.minSizeMB ?? 0;
@@ -98,6 +100,7 @@ async function loadTabMedia() {
 $('#cfgForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const port = Math.min(65535, Math.max(1024, Number($('#port').value) || 6800));
+  const token = $('#bridgeToken').value.trim();
   const minSizeMB = Math.max(0, Number($('#minSizeMB').value) || 0);
   const autoCatch = $('#autoCatch').checked;
   const mediaSniffer = $('#mediaSniffer').checked;
@@ -106,7 +109,7 @@ $('#cfgForm').addEventListener('submit', async (e) => {
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
 
-  await chrome.storage.local.set({ port, autoCatch, mediaSniffer, minSizeMB, bypassDomains });
+  await chrome.storage.local.set({ port, token, autoCatch, mediaSniffer, minSizeMB, bypassDomains });
   const msg = $('#saveMsg');
   msg.textContent = 'Saved';
   msg.className = 'msg ok';

@@ -697,3 +697,244 @@ func TestMirrorFailover_HTTP(t *testing.T) {
 		t.Fatalf("expected clean SHA-256 after mirror failover, got %+v err=%v", chk, err)
 	}
 }
+
+func TestRefreshLink_AuthContextAndETagChange(t *testing.T) {
+	payloadV2 := bytes.Repeat([]byte("REFRESH-V2-AUTH-"), 4096) // 64 KiB
+	sum := sha256.Sum256(payloadV2)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	authHeaderSeen := false
+	cookieSeen := false
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-xyz" || !strings.Contains(r.Header.Get("Cookie"), "sid=abc") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		authHeaderSeen = true
+		cookieSeen = true
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"etag-v2"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payloadV2)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payloadV2) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payloadV2)) {
+				end = int64(len(payloadV2) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payloadV2)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payloadV2[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payloadV2)))
+		_, _ = w.Write(payloadV2)
+	}))
+	defer newSrv.Close()
+
+	tmpDir := t.TempDir()
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// Seed an expired task with stale ETag "etag-v1" and stale .fgpart bytes, preserving auth headers/cookies.
+	savePath := filepath.Join(tmpDir, "auth-etag.bin")
+	tempPath := savePath + ".fgpart"
+	stalePart := bytes.Repeat([]byte("STALE-"), 5461)
+	if err := os.WriteFile(tempPath, stalePart, 0o644); err != nil {
+		t.Fatalf("write stale part: %v", err)
+	}
+	segs, pkts := BuildSegmentsAndPackets(1, int64(len(payloadV2)))
+	segs[0].Done = float64(len(stalePart))
+	SyncSegmentPackets(pkts, 0, int64(len(stalePart)), false)
+	dl := &types.Download{
+		ID:           "dl-auth-etag",
+		Priority:     0,
+		SegmentCount: 1,
+		Name:         "auth-etag.bin",
+		URL:          "https://expired.invalid/auth-etag.bin",
+		Type:         types.TypeHTTP,
+		Category:     "Other",
+		Size:         int64(len(payloadV2)),
+		Downloaded:   int64(len(stalePart)),
+		Status:       types.StatusExpired,
+		Error:        "HTTP 410: link expired",
+		SavePath:     savePath,
+		TempPath:     tempPath,
+		HeadersRaw:   "Authorization: Bearer tok-xyz",
+		Cookies:      "sid=abc",
+		ETag:         `"etag-v1"`,
+		AddedAt:      time.Now().UnixMilli(),
+		ScheduleMode: "none",
+		Segments:     segs,
+		Packets:      pkts,
+	}
+	if err := store.InsertDownload(dl); err != nil {
+		t.Fatalf("insert download: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks = append(mgr.tasks, dl)
+	mgr.mu.Unlock()
+
+	if err := mgr.RefreshLink(dl.ID, newSrv.URL+"/auth-etag.bin"); err != nil {
+		t.Fatalf("RefreshLink failed: %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.ListDownloads()[0].Status == types.StatusCompleted {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !authHeaderSeen || !cookieSeen {
+		t.Fatalf("expected Authorization header and Cookie to be preserved across RefreshLink")
+	}
+	chk, err := mgr.VerifyChecksum(dl.ID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("expected clean SHA-256 after ETag change & refresh, got %+v err=%v", chk, err)
+	}
+}
+
+func TestCrashRecovery_PartialFGPartAndSafeReopen(t *testing.T) {
+	payload := bytes.Repeat([]byte("CRASH-RECOVER-"), 8192) // 112 KiB
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end := int64(len(payload) - 1)
+			if parts[1] != "" {
+				end, _ = strconv.ParseInt(parts[1], 10, 64)
+			}
+			if end >= int64(len(payload)) {
+				end = int64(len(payload) - 1)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "crash.db")
+	store1, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store1: %v", err)
+	}
+
+	// Simulate an interrupted download whose DB progress is ahead of the truncated .fgpart on disk.
+	savePath := filepath.Join(tmpDir, "recover.bin")
+	tempPath := savePath + ".fgpart"
+	diskBytes := 16384
+	if err := os.WriteFile(tempPath, payload[:diskBytes], 0o644); err != nil {
+		t.Fatalf("write partial fgpart: %v", err)
+	}
+	segs, pkts := BuildSegmentsAndPackets(1, int64(len(payload)))
+	segs[0].Done = float64(diskBytes * 2) // DB recorded more than disk actually has
+	SyncSegmentPackets(pkts, 0, int64(diskBytes*2), true)
+	dl := &types.Download{
+		ID:           "dl-crash-1",
+		Priority:     0,
+		SegmentCount: 1,
+		Name:         "recover.bin",
+		URL:          srv.URL + "/recover.bin",
+		Type:         types.TypeHTTP,
+		Category:     "Other",
+		Size:         int64(len(payload)),
+		Downloaded:   int64(diskBytes * 2),
+		Status:       types.StatusDownloading,
+		SavePath:     savePath,
+		TempPath:     tempPath,
+		AddedAt:      time.Now().UnixMilli(),
+		ScheduleMode: "none",
+		Segments:     segs,
+		Packets:      pkts,
+	}
+	if err := store1.InsertDownload(dl); err != nil {
+		t.Fatalf("insert crash task: %v", err)
+	}
+	_ = store1.Close()
+
+	// Reopen DB and Manager: task must transition cleanly to paused (no auto-start) and packets to pending.
+	store2, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store2: %v", err)
+	}
+	defer store2.Close()
+
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store2, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("reopen manager: %v", err)
+	}
+	defer mgr.Close()
+
+	got := mgr.ListDownloads()
+	if len(got) != 1 || got[0].Status != types.StatusPaused {
+		t.Fatalf("expected recovered task in paused state on reopen, got %+v", got)
+	}
+	for _, p := range got[0].Packets {
+		if p.State == types.PacketActive {
+			t.Fatalf("expected active packet reset to pending on crash recovery")
+		}
+	}
+
+	// Resume must reconcile .fgpart disk bounds and complete with exact SHA-256.
+	if err := mgr.ResumeDownload(dl.ID); err != nil {
+		t.Fatalf("ResumeDownload failed: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.ListDownloads()[0].Status == types.StatusCompleted {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	chk, err := mgr.VerifyChecksum(dl.ID, "sha256", expectedHash)
+	if err != nil || chk.Match == nil || !*chk.Match {
+		t.Fatalf("expected clean SHA-256 after crash recovery & resume, got %+v err=%v", chk, err)
+	}
+}

@@ -76,10 +76,71 @@ func SanitizeFilename(name string) string {
 		}
 	}
 	out := strings.TrimSpace(b.String())
-	if out == "" {
+	if out == "" || out == "." || out == ".." {
 		return "download"
 	}
 	return out
+}
+
+func resolveDeepestExisting(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cur, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// ResolveSafePath resolves a target file path inside baseDir, blocking "..",
+// path traversal, and symlink escapes outside baseDir.
+func ResolveSafePath(baseDir, subDir, filename string) (string, error) {
+	if strings.TrimSpace(baseDir) == "" {
+		return "", errors.New("empty base directory")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve base directory: %w", err)
+	}
+	resolvedBase, err := resolveDeepestExisting(absBase)
+	if err != nil {
+		return "", fmt.Errorf("resolve base symlinks: %w", err)
+	}
+
+	safeName := SanitizeFilename(filename)
+	target := filepath.Join(absBase, safeName)
+	if subDir != "" {
+		safeSub := SanitizeFilename(subDir)
+		target = filepath.Join(absBase, safeSub, safeName)
+	}
+
+	rel, err := filepath.Rel(absBase, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("path escapes download directory")
+	}
+
+	resolvedTarget, err := resolveDeepestExisting(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve target symlinks: %w", err)
+	}
+	relResolved, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(filepath.Separator)) || filepath.IsAbs(relResolved) {
+		return "", errors.New("symlink escapes download directory")
+	}
+	return target, nil
 }
 
 // NameFromURL derives a safe filename from an HTTP URL or magnet link.

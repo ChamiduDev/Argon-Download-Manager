@@ -59,16 +59,46 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path extension\* -DestinationPath argon-extension.zip -Force
 
-      - name: Collect Windows artifacts & checksums
+      - name: Stage Windows artifacts
         shell: pwsh
         run: |
           $version = ($env:GITHUB_REF_NAME -replace '^v', '')
-          if ([string]::IsNullOrWhiteSpace($version)) { $version = '1.5.5' }
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = '1.6.0' }
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           $installer = Get-ChildItem build\bin\*-installer.exe | Select-Object -First 1
           Copy-Item $installer.FullName "dist-win\argon-download-manager_${version}_windows-setup.exe"
           Copy-Item build\bin\argon-download-manager.exe "dist-win\argon-download-manager_${version}_windows-portable.exe"
           Copy-Item argon-extension.zip dist-win\argon-extension.zip
+
+      - name: Package Windows executables for SignPath
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist-win\argon-download-manager_*_windows-setup.exe, dist-win\argon-download-manager_*_windows-portable.exe -DestinationPath dist-win\unsigned-win.zip -Force
+
+      - name: Sign Windows executables via SignPath
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'argon-download-manager' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-executables' }}
+          input-artifact-path: dist-win/unsigned-win.zip
+          output-artifact-path: dist-win/signed-win.zip
+          wait-for-completion: true
+
+      - name: Extract signed Windows executables
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        shell: pwsh
+        run: |
+          Expand-Archive -Path dist-win\signed-win.zip -DestinationPath dist-win -Force
+          Remove-Item dist-win\unsigned-win.zip, dist-win\signed-win.zip -Force
+
+      - name: Generate Windows SHA-256 checksums
+        shell: pwsh
+        run: |
           $lines = Get-ChildItem dist-win\* -File | Where-Object { $_.Name -ne 'win-sha256.txt' } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
@@ -111,7 +141,7 @@ jobs:
       - name: Package Linux binary (.tar.gz + .deb) & checksums
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$VERSION" ]; then VERSION="1.5.5"; fi
+          if [ -z "$VERSION" ]; then VERSION="1.6.0"; fi
 
           mkdir -p dist-linux
           chmod +x build/bin/argon-download-manager

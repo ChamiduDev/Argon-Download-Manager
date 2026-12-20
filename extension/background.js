@@ -2,6 +2,7 @@
 
 const DEFAULTS = {
   port: 6800,
+  token: '',
   autoCatch: true,
   mediaSniffer: false,
   minSizeMB: 0,
@@ -25,6 +26,7 @@ async function getConfig() {
   mediaSnifferEnabled = Boolean(stored.mediaSniffer);
   return {
     port: Number(stored.port) || 6800,
+    token: String(stored.token || '').trim(),
     autoCatch: Boolean(stored.autoCatch),
     mediaSniffer: mediaSnifferEnabled,
     minSizeMB: Math.max(0, Number(stored.minSizeMB) || 0),
@@ -149,9 +151,11 @@ async function sendToArgon({ url, name = '', referer = '', force = false }) {
   const headers = headerLines.join('\n');
 
   try {
+    const reqHeaders = { 'Content-Type': 'application/json' };
+    if (cfg.token) reqHeaders['X-Argon-Token'] = cfg.token;
     const res = await fetch(`http://127.0.0.1:${cfg.port}/api/downloads`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify({
         url: norm,
         name: name || '',
@@ -162,6 +166,9 @@ async function sendToArgon({ url, name = '', referer = '', force = false }) {
     });
     if (!res.ok) {
       const msg = await res.text();
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'Unauthorized: paste Bridge Token from Argon Settings into extension.' };
+      }
       return { ok: false, error: msg || `HTTP ${res.status}` };
     }
     const data = await res.json();

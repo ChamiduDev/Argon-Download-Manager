@@ -354,6 +354,8 @@ func (a *App) Startup(ctx context.Context) {
 		res.Added += handled
 		return res, nil
 	})
+	a.extSrv.SetToken(system.LoadOrCreateBridgeToken(appDataDir))
+	a.extSrv.SetAllowedOrigins(cfg.ExtAllowedOrigins)
 	a.extSrv.Start(cfg.ExtPort)
 
 	a.stopTray = system.StartTray(
@@ -690,9 +692,17 @@ func (a *App) SaveSettings(next types.Settings) (types.Settings, error) {
 		return saved, err
 	}
 	if a.extSrv != nil {
+		a.extSrv.SetAllowedOrigins(saved.ExtAllowedOrigins)
 		a.extSrv.Start(saved.ExtPort)
 	}
 	return saved, nil
+}
+
+func (a *App) GetExtensionToken() string {
+	if a.extSrv == nil {
+		return ""
+	}
+	return a.extSrv.Token()
 }
 
 func (a *App) GetExtensionStatus() types.ExtensionStatus {

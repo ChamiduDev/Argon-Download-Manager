@@ -292,9 +292,14 @@ func (m *Manager) resolveTargetLocked(r types.Request) (name, cat, savePath stri
 	}
 	name = system.SanitizeFilename(name)
 	cat = system.CategoryFor(name)
-	savePath = filepath.Join(dir, name)
+	sub := ""
 	if m.settings.Categorize {
-		savePath = filepath.Join(dir, cat, name)
+		sub = cat
+	}
+	if safe, err := system.ResolveSafePath(dir, sub, name); err == nil {
+		savePath = safe
+	} else {
+		savePath = filepath.Join(dir, system.SanitizeFilename("download"))
 	}
 	return name, cat, savePath
 }
@@ -651,13 +656,33 @@ func (m *Manager) RefreshTaskURL(id, newURL string) error {
 	t.URL = newURL
 	t.ActiveMirror = ""
 	t.Error = ""
+	etagChanged := t.ETag != "" && probe.ETag != "" && t.ETag != probe.ETag
 	if probe.ETag != "" {
 		t.ETag = probe.ETag
 	}
 	if probe.LastModified != "" {
 		t.LastModified = probe.LastModified
 	}
-	if t.Size <= 0 && probe.Size > 0 {
+	if etagChanged {
+		t.Downloaded = 0
+		if t.TempPath != "" {
+			_ = os.Remove(t.TempPath)
+		}
+		n := t.SegmentCount
+		if n < 1 {
+			n = m.settings.Segments
+		}
+		if !probe.AcceptRanges {
+			n = 1
+		}
+		sz := t.Size
+		if probe.Size > 0 {
+			sz = probe.Size
+			t.Size = probe.Size
+		}
+		t.Segments, t.Packets = BuildSegmentsAndPackets(n, sz)
+		_ = m.store.ReplaceSegmentsAndPackets(t)
+	} else if t.Size <= 0 && probe.Size > 0 {
 		t.Size = probe.Size
 		if t.Downloaded == 0 {
 			n := t.SegmentCount
