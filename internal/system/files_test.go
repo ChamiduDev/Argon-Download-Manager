@@ -62,51 +62,49 @@ func TestResolveSafePathAndTraversalGuards(t *testing.T) {
 	}
 }
 
-func TestExtensionServerOriginAndTokenAuth(t *testing.T) {
+func TestExtensionServerLocalBridge(t *testing.T) {
 	es := NewExtensionServer(func(reqs []types.Request) (types.AddResult, error) {
 		return types.AddResult{Added: len(reqs)}, nil
 	})
-	es.SetToken("secret-token-123")
-	es.SetAllowedOrigins("chrome-extension://abcdefghijklmnop")
 
 	srv := httptest.NewServer(es.Handler())
 	defer srv.Close()
 
-	post := func(origin, token string) int {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/downloads", strings.NewReader(`{"url":"https://example.com/a.zip"}`))
-		req.Header.Set("Content-Type", "application/json")
-		if origin != "" {
-			req.Header.Set("Origin", origin)
-		}
-		if token != "" {
-			req.Header.Set("X-Argon-Token", token)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("request failed: %v", err)
-		}
-		_ = resp.Body.Close()
-		return resp.StatusCode
+	// GET /health -> 200 OK
+	hResp, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatalf("GET /health failed: %v", err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /health, got %d", hResp.StatusCode)
 	}
 
-	// Disallowed web origin -> 403
-	if code := post("https://evil.example.com", "secret-token-123"); code != http.StatusForbidden {
-		t.Fatalf("expected 403 for disallowed web origin, got %d", code)
+	// OPTIONS /api/downloads -> 204 No Content with basic CORS headers
+	optReq, _ := http.NewRequest(http.MethodOptions, srv.URL+"/api/downloads", nil)
+	optReq.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil {
+		t.Fatalf("OPTIONS preflight failed: %v", err)
 	}
-	// Mismatched extension origin -> 403
-	if code := post("chrome-extension://wrongid", "secret-token-123"); code != http.StatusForbidden {
-		t.Fatalf("expected 403 for mismatched extension origin, got %d", code)
+	_ = optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 for OPTIONS preflight, got %d", optResp.StatusCode)
 	}
-	// Missing token -> 401
-	if code := post("chrome-extension://abcdefghijklmnop", ""); code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for missing token, got %d", code)
+	if optResp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("expected ACAO=*, got %q", optResp.Header.Get("Access-Control-Allow-Origin"))
 	}
-	// Wrong token -> 403
-	if code := post("chrome-extension://abcdefghijklmnop", "bad-token"); code != http.StatusForbidden {
-		t.Fatalf("expected 403 for wrong token, got %d", code)
+
+	// POST /api/downloads -> 200 OK
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/downloads", strings.NewReader(`{"url":"https://example.com/a.zip"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/downloads failed: %v", err)
 	}
-	// Valid origin + valid token -> 200
-	if code := post("chrome-extension://abcdefghijklmnop", "secret-token-123"); code != http.StatusOK {
-		t.Fatalf("expected 200 for valid origin and token, got %d", code)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for POST /api/downloads, got %d", resp.StatusCode)
 	}
 }

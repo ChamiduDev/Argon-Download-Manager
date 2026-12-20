@@ -250,15 +250,8 @@
         </section>
         <section data-pane="system" hidden>
           <label class="field">Browser extension port<input type="number" name="extPort" min="1024" max="65535"></label>
-          <label class="field"><span>Allowed extension ID(s) <span class="muted">(optional, comma-separated)</span></span><input type="text" name="extAllowedOrigins" placeholder="e.g. abcdefghijklmnop..."></label>
           <div class="ext-card">
             <div class="status-line"><span class="dot" id="extDot"></span><span id="extStatus">Checking…</span></div>
-            <label class="field">Bridge secret token
-              <div class="inline">
-                <input type="text" id="extToken" readonly>
-                <button type="button" class="btn small" id="btnCopyExtToken">Copy Token</button>
-              </div>
-            </label>
             <div class="inline">
               <button type="button" class="btn primary small" id="btnDownloadExt"><span data-icon="down"></span>Download Extension</button>
               <button type="button" class="btn small" id="btnCopyExtUrl"><span data-icon="link"></span>Copy Extensions URL</button>

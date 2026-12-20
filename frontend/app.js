@@ -759,9 +759,6 @@
     const st = await Backend.GetExtensionStatus();
     $('#extDot').classList.toggle('ok', st.connected);
     $('#extStatus').textContent = st.connected ? `Listening on port ${st.port}${Backend.isMock ? ' (simulated)' : ''}` : 'Extension not connected';
-    if (!Backend.isMock && $('#extToken')) {
-      Backend.GetExtensionToken().then(tok => { if (tok) $('#extToken').value = tok; }).catch(() => {});
-    }
     refreshMagnetStatus();
   };
   async function refreshMagnetStatus() {
@@ -934,14 +931,6 @@
     } finally {
       btn.disabled = false;
     }
-  };
-  $('#btnCopyExtToken').onclick = async () => {
-    const tok = $('#extToken') ? $('#extToken').value : '';
-    if (!tok) return;
-    try {
-      await navigator.clipboard.writeText(tok);
-      toast('Token copied', 'Paste this Bridge Token into the Argon browser extension popup.');
-    } catch (_) {}
   };
   $('#btnOpenExt').onclick = () => run(Backend.OpenExtensionFolder());
   $('#btnCopyExtUrl').onclick = async () => {

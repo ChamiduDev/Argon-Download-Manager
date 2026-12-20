@@ -66,6 +66,7 @@ export namespace system {
 	    releaseNotes: string;
 	    assetName: string;
 	    assetURL: string;
+	    expectedSha256?: string;
 	    isInstaller: boolean;
 	    releaseURL: string;
 	
@@ -81,6 +82,7 @@ export namespace system {
 	        this.releaseNotes = source["releaseNotes"];
 	        this.assetName = source["assetName"];
 	        this.assetURL = source["assetURL"];
+	        this.expectedSha256 = source["expectedSha256"];
 	        this.isInstaller = source["isInstaller"];
 	        this.releaseURL = source["releaseURL"];
 	    }

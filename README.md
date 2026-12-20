@@ -49,7 +49,7 @@
 - **Drag & Drop & Protocol Handling**: Drop URLs, `magnet:?` links, or `.torrent` files onto the window (`#dropOverlay`), register Argon as a Windows `magnet:` / `.torrent` handler (or Linux `xdg-mime`), and forward subsequent CLI launches to the running instance.
 - **System Tray Mini-HUD**: Minimize to tray with live active-download count and aggregate transfer speed in the tray tooltip/menu, plus **Pause All**, **Resume All**, **Open**, and **Quit** actions.
 - **Browser Extension & Security**: Localhost HTTP bridge (`127.0.0.1:6800`) secured with `chrome-extension://<id>` `Origin` validation and a per-install `X-Argon-Token` secret (`ArgonDownloadManager/bridge.token`). See [extension/README.md](extension/README.md) for setup and API schemas.
-- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.0` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
+- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.1` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
 - **Logging & About**: Appends runtime logs to `argon.log` in the app data directory, accessible directly from **Settings → About → Open Log File**.
 
 ---

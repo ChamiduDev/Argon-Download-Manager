@@ -28,6 +28,8 @@
     "webRequest"
   ],
   "host_permissions": [
+    "http://127.0.0.1:6800/*",
+    "http://localhost:6800/*",
     "http://127.0.0.1/*",
     "http://localhost/*",
     "<all_urls>"
