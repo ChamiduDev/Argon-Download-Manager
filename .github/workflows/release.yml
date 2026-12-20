@@ -14,6 +14,7 @@ jobs:
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -71,13 +72,13 @@ jobs:
           Copy-Item argon-extension.zip dist-win\argon-extension.zip
 
       - name: Package Windows executables for SignPath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         shell: pwsh
         run: |
           Compress-Archive -Path dist-win\argon-download-manager_*_windows-setup.exe, dist-win\argon-download-manager_*_windows-portable.exe -DestinationPath dist-win\unsigned-win.zip -Force
 
       - name: Sign Windows executables via SignPath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -90,7 +91,7 @@ jobs:
           wait-for-completion: true
 
       - name: Extract signed Windows executables
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         shell: pwsh
         run: |
           Expand-Archive -Path dist-win\signed-win.zip -DestinationPath dist-win -Force
