@@ -3,6 +3,7 @@ package types
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Download status constants matching the frontend contract.
@@ -177,7 +178,8 @@ type Settings struct {
 	ExtPort         int     `json:"extPort"`
 	Clipboard       bool    `json:"clipboard"`
 	Tray            bool    `json:"tray"`
-	LaunchAtStartup       bool    `json:"launchAtStartup"`
+	TrayMode        string  `json:"trayMode"`
+	LaunchAtStartup bool    `json:"launchAtStartup"`
 	BoostSpeed            bool    `json:"boostSpeed"`
 	SyncCookies           bool    `json:"syncCookies"`
 	ConfirmBeforeDownload bool    `json:"confirmBeforeDownload"`
@@ -245,9 +247,10 @@ func DefaultSettings() Settings {
 		SeedRatio:     1.5,
 		DHT:           true,
 		PEX:           true,
-		ExtPort:       6800,
-		Clipboard:         true,
-		Tray:              true,
+		ExtPort:               6800,
+		Clipboard:             true,
+		Tray:                  false,
+		TrayMode:              "ask",
 		BoostSpeed:            false,
 		SyncCookies:           false,
 		ConfirmBeforeDownload: false,
@@ -258,4 +261,20 @@ func DefaultSettings() Settings {
 		CompanionPort:         6890,
 		CompanionPinRequired:  false,
 	}
+}
+
+// NormalizeTrayMode resolves the 3-way tray close mode ("on", "off", "ask"),
+// migrating legacy boolean tray values when trayMode is unset.
+func NormalizeTrayMode(mode string, legacyTray *bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "on", "off", "ask":
+		return strings.ToLower(strings.TrimSpace(mode))
+	}
+	if legacyTray != nil {
+		if *legacyTray {
+			return "on"
+		}
+		return "off"
+	}
+	return "ask"
 }

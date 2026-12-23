@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -176,5 +178,59 @@ func TestSelectUpdateAssetAndSHA256(t *testing.T) {
 	onlyExe := []githubAsset{{Name: "argon-download-manager_1.5.3_windows-setup.exe", BrowserDownloadURL: "https://example.com/setup.exe"}}
 	if n2, u2, _, _ := selectUpdateAsset("linux", "v1.5.3", onlyExe); n2 != "" || u2 != "" {
 		t.Fatalf("expected Linux to reject .exe assets, got %q %q", n2, u2)
+	}
+}
+
+func TestDirectJumpAndBundledComponents(t *testing.T) {
+	prev := CurrentVersion
+	defer func() { CurrentVersion = prev }()
+	CurrentVersion = "v1.0.0"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v2.5.0",
+			"body":     "Direct jump release",
+			"assets": []map[string]string{
+				{"name": "argon-download-manager_2.5.0_windows-setup.exe", "browser_download_url": "https://example.com/2.5.0-setup.exe"},
+				{"name": "argon-download-manager_2.5.0_linux-portable.tar.gz", "browser_download_url": "https://example.com/2.5.0-linux.tar.gz"},
+				{"name": "argon-extension.zip", "browser_download_url": "https://example.com/argon-extension.zip"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	info, err := CheckForUpdates(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatalf("CheckForUpdates failed: %v", err)
+	}
+	if !info.Available || info.LatestVersion != "v2.5.0" || info.CurrentVersion != "v1.0.0" {
+		t.Fatalf("expected direct jump from v1.0.0 to v2.5.0, got %+v", info)
+	}
+	if len(info.Components) != 2 {
+		t.Fatalf("expected 2 bundled components (app + extension), got %+v", info.Components)
+	}
+	if info.Components[0].ID != "app" || info.Components[1].ID != "extension" {
+		t.Fatalf("unexpected component order/IDs: %+v", info.Components)
+	}
+}
+
+func TestBundledUpdateRollbackOnFailure(t *testing.T) {
+	// Verify that if a bundled component fails (e.g. non-HTTPS or download error),
+	// staging directories are cleaned up and no partial files remain.
+	info := UpdateInfo{
+		LatestVersion: "v2.5.0",
+		Components: []UpdateComponent{
+			{ID: "app", Name: "App", AssetName: "setup.exe", AssetURL: "http://insecure.example.com/setup.exe"},
+			{ID: "extension", Name: "Extension", AssetName: "argon-extension.zip", AssetURL: "https://example.com/ext.zip"},
+		},
+	}
+	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-update-*"))
+	err := DownloadAndInstallBundledUpdate(context.Background(), info, nil, nil)
+	if err == nil {
+		t.Fatalf("expected error on invalid/insecure component URL")
+	}
+	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-update-*"))
+	if len(after) > len(before) {
+		t.Fatalf("expected staging directory cleanup on failure, before=%d after=%d", len(before), len(after))
 	}
 }

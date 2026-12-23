@@ -473,10 +473,24 @@ func (a *App) BeforeClose(ctx context.Context) (prevent bool) {
 	if a.quitting.Load() {
 		return false
 	}
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "app:close-request", nil)
+	mode := "ask"
+	if a.mgr != nil {
+		cfg := a.mgr.Settings()
+		mode = types.NormalizeTrayMode(cfg.TrayMode, &cfg.Tray)
 	}
-	return true
+	switch mode {
+	case "on":
+		_ = a.MinimizeToTray()
+		return true
+	case "off":
+		a.quitting.Store(true)
+		return false
+	default:
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "app:close-request", nil)
+		}
+		return true
+	}
 }
 
 func (a *App) RestoreWindow() {
@@ -768,7 +782,26 @@ func (a *App) DownloadAndInstallUpdate(assetURL string) error {
 		assetURL,
 		func(downloaded, total int64) {
 			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "update:progress", map[string]int64{
+				runtime.EventsEmit(a.ctx, "update:progress", map[string]any{
+					"downloaded": downloaded,
+					"total":      total,
+				})
+			}
+		},
+		func() {
+			_ = a.QuitApp()
+		},
+	)
+}
+
+func (a *App) DownloadAndInstallBundledUpdate(info system.UpdateInfo) error {
+	return system.DownloadAndInstallBundledUpdate(
+		a.ctx,
+		info,
+		func(stage string, downloaded, total int64) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "update:progress", map[string]any{
+					"stage":      stage,
 					"downloaded": downloaded,
 					"total":      total,
 				})

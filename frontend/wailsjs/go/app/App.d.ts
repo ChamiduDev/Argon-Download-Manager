@@ -17,6 +17,8 @@ export function ConsumePendingLaunch():Promise<Array<app.LaunchItem>>;
 
 export function DeleteCompanionUpload(arg1:string):Promise<Array<companion.UploadedFile>>;
 
+export function DownloadAndInstallBundledUpdate(arg1:system.UpdateInfo):Promise<void>;
+
 export function DownloadAndInstallUpdate(arg1:string):Promise<void>;
 
 export function EmitAllFinished():Promise<void>;

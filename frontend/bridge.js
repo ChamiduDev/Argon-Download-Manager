@@ -8,7 +8,7 @@
     'RetryDownload', 'RefreshLink', 'RefreshTaskURL', 'RemoveDownload', 'RemoveDownloads', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
     'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64',
-    'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate',
+    'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate', 'DownloadAndInstallBundledUpdate',
     'GetBandwidthStats', 'GetThrottleState', 'OverrideAutoThrottle',
     'RegisterMagnetHandler', 'UnregisterMagnetHandler', 'IsMagnetHandlerRegistered', 'ConsumePendingLaunch',
     'SetCompanionEnabled', 'SetCompanionPinRequired', 'GetCompanionStatus', 'RotateCompanionPIN', 'GetCompanionQRSVG',

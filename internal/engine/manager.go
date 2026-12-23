@@ -275,6 +275,8 @@ func (m *Manager) UpdateSettings(cfg types.Settings) error {
 	if cfg.ExtPort < 1024 || cfg.ExtPort > 65535 {
 		cfg.ExtPort = 6800
 	}
+	cfg.TrayMode = types.NormalizeTrayMode(cfg.TrayMode, &cfg.Tray)
+	cfg.Tray = cfg.TrayMode == "on"
 	if err := m.store.SaveSettings(cfg); err != nil {
 		return err
 	}

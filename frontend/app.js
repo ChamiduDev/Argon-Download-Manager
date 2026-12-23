@@ -754,15 +754,19 @@
     $('#setAccentSystem').checked = useSys;
     $$('.swatch', form).forEach(b => b.classList.toggle('active', b.dataset.swatch.toLowerCase() === String(s.accentColor || '').toLowerCase()));
   };
-  const readForm = () => ({
-    ...Object.fromEntries(fields().map(f => {
+  const readForm = () => {
+    const raw = Object.fromEntries(fields().map(f => {
       if (f.type === 'checkbox') return [f.name, f.checked];
       if (f.type !== 'number') return [f.name, f.value];
       const n = f.value === '' ? settings[f.name] : Number(f.value);
       return [f.name, Math.min(f.max === '' ? Infinity : +f.max, Math.max(+f.min || 0, n))];
-    })),
-    accentMode: $('#setAccentSystem').checked ? 'system' : 'custom'
-  });
+    }));
+    return {
+      ...raw,
+      tray: raw.trayMode === 'on',
+      accentMode: $('#setAccentSystem').checked ? 'system' : 'custom'
+    };
+  };
   $('#setAccentSystem').onchange = async e => {
     if (e.target.checked) sysAccent = await Backend.GetSystemAccentColor().catch(() => sysAccent || '#3b6cf6');
     applySettings({ ...settings, ...readForm() });
@@ -1009,6 +1013,17 @@
     pendingUpdate = info;
     $('#updateVerBadge').textContent = info.latestVersion;
     $('#updateSummary').textContent = `A new version (${info.latestVersion}) is available. You are on ${info.currentVersion}.`;
+    const comps = Array.isArray(info.components) ? info.components : [];
+    const compEl = $('#updateComponents');
+    if (comps.length > 1) {
+      compEl.hidden = false;
+      compEl.textContent = 'Included updates: ' + comps.map(c => `${c.name} (${c.assetName})`).join(' + ');
+      $('#btnUpdateNow').textContent = 'Update All';
+    } else {
+      compEl.hidden = true;
+      compEl.textContent = '';
+      $('#btnUpdateNow').textContent = 'Update Now';
+    }
     $('#updateNotes').innerHTML = renderMarkdown(info.releaseNotes);
     resetUpdateProgress();
     $('#btnUpdateNow').disabled = false;
@@ -1047,7 +1062,11 @@
     $('#updateProgBar').style.width = '100%';
     $('#updateProgText').textContent = 'Starting download…';
     try {
-      await Backend.DownloadAndInstallUpdate(pendingUpdate.assetURL);
+      if (Backend.DownloadAndInstallBundledUpdate) {
+        await Backend.DownloadAndInstallBundledUpdate(pendingUpdate);
+      } else {
+        await Backend.DownloadAndInstallUpdate(pendingUpdate.assetURL);
+      }
       resetUpdateProgress();
     } catch (err) {
       toast('Update failed', String(err));
@@ -1464,17 +1483,18 @@
     if (!info || !info.available) return;
     toast(`Update available: ${info.latestVersion}`, info.assetName || 'Click to view release notes and install.', [['Later'], ['Update Now', () => showUpdateModal(info), 'primary']], 12000);
   });
-  Backend.on('update:progress', ({ downloaded, total }) => {
+  Backend.on('update:progress', ({ stage, downloaded, total }) => {
     const bar = $('#updateProgBar'), txt = $('#updateProgText');
+    const prefix = stage ? `${stage} ` : '';
     if (Number.isFinite(total) && total > 0) {
       const p = Math.max(0, Math.min(100, (downloaded / total) * 100));
       bar.classList.remove('indeterminate');
       bar.style.width = p.toFixed(1) + '%';
-      txt.textContent = `${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)`;
+      txt.textContent = `${prefix}${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)`;
     } else {
       bar.classList.add('indeterminate');
       bar.style.width = '100%';
-      txt.textContent = `${bytes(downloaded)} downloaded…`;
+      txt.textContent = `${prefix}${bytes(downloaded)} downloaded…`;
     }
   });
   $('#btnConfirmBrowse').onclick = async () => {
@@ -1523,9 +1543,16 @@
   });
   Backend.on('app:close-request', async () => {
     if ($('#dlgClose').open) return;
+    const rem = $('#closeRemember');
+    if (rem) rem.checked = false;
     const choice = await ask('#dlgClose');
-    if (choice === 'tray') run(Backend.MinimizeToTray());
-    else if (choice === 'exit') run(Backend.QuitApp());
+    if (choice === 'tray') {
+      if (rem && rem.checked) await run(save({ ...settings, trayMode: 'on', tray: true }));
+      run(Backend.MinimizeToTray());
+    } else if (choice === 'exit') {
+      if (rem && rem.checked) await run(save({ ...settings, trayMode: 'off', tray: false }));
+      run(Backend.QuitApp());
+    }
   });
   Backend.on('shutdown:warning', showShutdown);
   Backend.on('shutdown:once', syncOnceShutdown);

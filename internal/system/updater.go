@@ -2,6 +2,7 @@ package system
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"compress/gzip"
 	"context"
@@ -51,16 +52,26 @@ func SetCurrentVersionFromWailsJSON(raw []byte) {
 	}
 }
 
-type UpdateInfo struct {
-	Available      bool   `json:"available"`
-	CurrentVersion string `json:"currentVersion"`
-	LatestVersion  string `json:"latestVersion"`
-	ReleaseNotes   string `json:"releaseNotes"`
+type UpdateComponent struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
 	AssetName      string `json:"assetName"`
 	AssetURL       string `json:"assetURL"`
 	ExpectedSHA256 string `json:"expectedSha256,omitempty"`
 	IsInstaller    bool   `json:"isInstaller"`
-	ReleaseURL     string `json:"releaseURL"`
+}
+
+type UpdateInfo struct {
+	Available      bool              `json:"available"`
+	CurrentVersion string            `json:"currentVersion"`
+	LatestVersion  string            `json:"latestVersion"`
+	ReleaseNotes   string            `json:"releaseNotes"`
+	AssetName      string            `json:"assetName"`
+	AssetURL       string            `json:"assetURL"`
+	ExpectedSHA256 string            `json:"expectedSha256,omitempty"`
+	IsInstaller    bool              `json:"isInstaller"`
+	ReleaseURL     string            `json:"releaseURL"`
+	Components     []UpdateComponent `json:"components,omitempty"`
 }
 
 type githubAsset struct {
@@ -173,6 +184,40 @@ func CheckForUpdates(ctx context.Context, endpoint string) (UpdateInfo, error) {
 		}
 	}
 
+	var components []UpdateComponent
+	if bestURL != "" {
+		components = append(components, UpdateComponent{
+			ID:             "app",
+			Name:           "Argon Download Manager",
+			AssetName:      bestName,
+			AssetURL:       bestURL,
+			ExpectedSHA256: expectedSHA,
+			IsInstaller:    isInstaller,
+		})
+		for _, a := range rel.Assets {
+			if strings.EqualFold(a.Name, "argon-extension.zip") && a.BrowserDownloadURL != "" {
+				var extSHA string
+				if checksumURL != "" {
+					extSHA = fetchExpectedSHA256(ctx, checksumURL, a.Name)
+					if extSHA != "" {
+						checksumCacheMu.Lock()
+						checksumCache[a.BrowserDownloadURL] = extSHA
+						checksumCacheMu.Unlock()
+					}
+				}
+				components = append(components, UpdateComponent{
+					ID:             "extension",
+					Name:           "Browser Extension",
+					AssetName:      a.Name,
+					AssetURL:       a.BrowserDownloadURL,
+					ExpectedSHA256: extSHA,
+					IsInstaller:    false,
+				})
+				break
+			}
+		}
+	}
+
 	available := rel.TagName != "" && CompareSemver(rel.TagName, CurrentVersion) > 0 && bestURL != ""
 	return UpdateInfo{
 		Available:      available,
@@ -184,6 +229,7 @@ func CheckForUpdates(ctx context.Context, endpoint string) (UpdateInfo, error) {
 		ExpectedSHA256: expectedSHA,
 		IsInstaller:    isInstaller,
 		ReleaseURL:     rel.HTMLURL,
+		Components:     components,
 	}, nil
 }
 
@@ -309,34 +355,124 @@ func parseSHA256Manifest(r io.Reader, assetName string) string {
 }
 
 func DownloadAndInstallUpdate(ctx context.Context, assetURL string, onProgress func(downloaded, total int64), onQuit func()) error {
-	u, err := url.Parse(strings.TrimSpace(assetURL))
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
-		return errors.New("invalid update asset URL")
+	info := UpdateInfo{
+		AssetURL: assetURL,
+	}
+	return DownloadAndInstallBundledUpdate(ctx, info, func(_ string, downloaded, total int64) {
+		if onProgress != nil {
+			onProgress(downloaded, total)
+		}
+	}, onQuit)
+}
+
+// DownloadAndInstallBundledUpdate downloads all release components to a staging directory,
+// verifies SHA-256 checksums, rolls back/cleans up if any download fails, applies extension
+// updates if present, and installs/restarts the main application in one flow.
+func DownloadAndInstallBundledUpdate(ctx context.Context, info UpdateInfo, onProgress func(stage string, downloaded, total int64), onQuit func()) error {
+	components := info.Components
+	if len(components) == 0 && strings.TrimSpace(info.AssetURL) != "" {
+		components = []UpdateComponent{{
+			ID:             "app",
+			Name:           "Argon Download Manager",
+			AssetName:      info.AssetName,
+			AssetURL:       info.AssetURL,
+			ExpectedSHA256: info.ExpectedSHA256,
+			IsInstaller:    info.IsInstaller,
+		}}
+	}
+	if len(components) == 0 {
+		return errors.New("no update components provided")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	stageDir, err := os.MkdirTemp("", fmt.Sprintf("argon-update-%d-", os.Getpid()))
 	if err != nil {
-		return err
+		return fmt.Errorf("create staging directory: %w", err)
+	}
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	type stagedComponent struct {
+		comp     UpdateComponent
+		filePath string
+		baseName string
+	}
+	var staged []stagedComponent
+	totalCount := len(components)
+
+	for i, comp := range components {
+		stageLabel := fmt.Sprintf("Downloading %s (%d/%d)…", comp.Name, i+1, totalCount)
+		if totalCount == 1 {
+			stageLabel = fmt.Sprintf("Downloading %s…", comp.Name)
+		}
+		filePath, baseName, err := downloadUpdateFile(ctx, stageDir, comp, func(dl, tot int64) {
+			if onProgress != nil {
+				onProgress(stageLabel, dl, tot)
+			}
+		})
+		if err != nil {
+			return err
+		}
+		staged = append(staged, stagedComponent{comp: comp, filePath: filePath, baseName: baseName})
+	}
+
+	// Apply extension component first (if any) so app restart happens last.
+	for _, sc := range staged {
+		if sc.comp.ID == "extension" {
+			if onProgress != nil {
+				onProgress("Updating Browser Extension…", 1, 1)
+			}
+			if err := applyExtensionZipUpdate(sc.filePath); err != nil {
+				return fmt.Errorf("apply extension update: %w", err)
+			}
+		}
+	}
+
+	// Apply primary application component.
+	for _, sc := range staged {
+		if sc.comp.ID != "extension" {
+			if onProgress != nil {
+				onProgress("Installing Argon Download Manager…", 1, 1)
+			}
+			keepStage = true
+			return applyAppUpdate(sc.filePath, sc.baseName, onQuit)
+		}
+	}
+	return nil
+}
+
+func downloadUpdateFile(ctx context.Context, stageDir string, comp UpdateComponent, onProgress func(downloaded, total int64)) (string, string, error) {
+	u, err := url.Parse(strings.TrimSpace(comp.AssetURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return "", "", errors.New("invalid update asset URL")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, comp.AssetURL, nil)
+	if err != nil {
+		return "", "", err
 	}
 	req.Header.Set("User-Agent", "Argon-Download-Manager/"+strings.TrimPrefix(CurrentVersion, "v"))
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("download update failed: HTTP %d", resp.StatusCode)
+		return "", "", fmt.Errorf("download update failed: HTTP %d", resp.StatusCode)
 	}
 
 	baseName := SanitizeFilename(filepath.Base(u.Path))
-	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(baseName), ".exe") {
+	if comp.ID != "extension" && runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(baseName), ".exe") {
 		baseName += ".exe"
 	}
-	tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("argon-update-%d-%s", os.Getpid(), baseName))
+	tmpPath := filepath.Join(stageDir, baseName)
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return fmt.Errorf("create temp installer: %w", err)
+		return "", "", fmt.Errorf("create temp installer: %w", err)
 	}
 
 	hasher := sha256.New()
@@ -351,7 +487,7 @@ func DownloadAndInstallUpdate(ctx context.Context, assetURL string, onProgress f
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				_ = f.Close()
 				_ = os.Remove(tmpPath)
-				return wErr
+				return "", "", wErr
 			}
 			_, _ = hasher.Write(buf[:n])
 			downloaded += int64(n)
@@ -366,7 +502,7 @@ func DownloadAndInstallUpdate(ctx context.Context, assetURL string, onProgress f
 			}
 			_ = f.Close()
 			_ = os.Remove(tmpPath)
-			return readErr
+			return "", "", readErr
 		}
 	}
 	_ = f.Close()
@@ -374,16 +510,72 @@ func DownloadAndInstallUpdate(ctx context.Context, assetURL string, onProgress f
 		onProgress(downloaded, total)
 	}
 
-	checksumCacheMu.Lock()
-	expectedSHA := checksumCache[assetURL]
-	checksumCacheMu.Unlock()
+	expectedSHA := strings.TrimSpace(comp.ExpectedSHA256)
+	if expectedSHA == "" {
+		checksumCacheMu.Lock()
+		expectedSHA = checksumCache[comp.AssetURL]
+		checksumCacheMu.Unlock()
+	}
 	if expectedSHA != "" {
 		actualSHA := hex.EncodeToString(hasher.Sum(nil))
 		if !strings.EqualFold(actualSHA, expectedSHA) {
 			_ = os.Remove(tmpPath)
-			return fmt.Errorf("update checksum mismatch: expected %s, got %s", expectedSHA, actualSHA)
+			return "", "", fmt.Errorf("update checksum mismatch for %s: expected %s, got %s", baseName, expectedSHA, actualSHA)
 		}
 	}
+	return tmpPath, baseName, nil
+}
+
+func applyExtensionZipUpdate(zipPath string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	extDir := filepath.Join(filepath.Dir(exe), "extension")
+	if info, statErr := os.Stat(extDir); statErr != nil || !info.IsDir() {
+		// Extension folder is not present next to the executable (e.g. embedded-only build); skip cleanly.
+		return nil
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		clean := filepath.Clean(f.Name)
+		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			return fmt.Errorf("unsafe zip entry: %s", f.Name)
+		}
+		target := filepath.Join(extDir, clean)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			// Non-writable install dir (e.g. Program Files without elevation); NSIS installer will update it.
+			return nil
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			_ = rc.Close()
+			return nil
+		}
+		_, copyErr := io.Copy(out, io.LimitReader(rc, 20<<20))
+		_ = out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+func applyAppUpdate(tmpPath, baseName string, onQuit func()) error {
 
 	lower := strings.ToLower(baseName)
 	if runtime.GOOS == "linux" {

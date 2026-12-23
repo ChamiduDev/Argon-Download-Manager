@@ -322,7 +322,13 @@
           </div>
           <label class="switch"><span>Monitor clipboard for links</span><input type="checkbox" name="clipboard"><i></i></label>
           <label class="switch"><span>Sync browser cookies &amp; headers <small>Forward cookies &amp; User-Agent from extension</small></span><input type="checkbox" name="syncCookies"><i></i></label>
-          <label class="switch"><span>Minimize to tray on close</span><input type="checkbox" name="tray"><i></i></label>
+          <label class="field">Close button behavior (System Tray)
+            <select name="trayMode">
+              <option value="on">On — Always minimize to tray</option>
+              <option value="off">Off — Quit permanently</option>
+              <option value="ask">Ask Always</option>
+            </select>
+          </label>
           <label class="switch"><span>Launch at Windows startup</span><input type="checkbox" name="launchAtStartup"><i></i></label>
           <div class="ext-card">
             <div class="status-line"><span class="dot" id="magnetDot"></span><span id="magnetStatus">Magnet &amp; .torrent handler: Checking…</span></div>
@@ -470,12 +476,13 @@
   <form method="dialog">
     <div class="modal-body">
       <h2>Close Argon Download Manager?</h2>
-      <p class="muted">You can minimize Argon to the system tray to keep downloads running in the background, or exit completely.</p>
+      <p class="muted">You can keep Argon running in the background (system tray) so downloads continue, or quit completely.</p>
+      <label class="check" style="margin-top:10px;"><input type="checkbox" id="closeRemember"> Remember my choice</label>
     </div>
     <div class="modal-foot">
       <button class="btn" value="cancel">Cancel</button>
-      <button class="btn danger" value="exit">Exit Argon</button>
-      <button class="btn primary" value="tray">Minimize to Tray</button>
+      <button class="btn danger" value="exit">Quit Argon</button>
+      <button class="btn primary" value="tray">Run in background (Tray)</button>
     </div>
   </form>
 </dialog>
@@ -488,6 +495,7 @@
   </div>
   <div class="modal-body">
     <p class="muted" id="updateSummary"></p>
+    <div id="updateComponents" class="muted" hidden style="margin-bottom:8px;font-size:12px;"></div>
     <div class="release-notes md-preview" id="updateNotes"></div>
     <div id="updateProgWrap" hidden>
       <div class="bar"><i id="updateProgBar"></i></div>

@@ -22,10 +22,19 @@ func (s *Store) LoadSettings() (types.Settings, error) {
 	if err := json.Unmarshal([]byte(raw), &def); err != nil {
 		return types.DefaultSettings(), err
 	}
+	var legacy struct {
+		Tray     *bool  `json:"tray"`
+		TrayMode string `json:"trayMode"`
+	}
+	_ = json.Unmarshal([]byte(raw), &legacy)
+	def.TrayMode = types.NormalizeTrayMode(legacy.TrayMode, legacy.Tray)
+	def.Tray = def.TrayMode == "on"
 	return def, nil
 }
 
 func (s *Store) SaveSettings(cfg types.Settings) error {
+	cfg.TrayMode = types.NormalizeTrayMode(cfg.TrayMode, &cfg.Tray)
+	cfg.Tray = cfg.TrayMode == "on"
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err

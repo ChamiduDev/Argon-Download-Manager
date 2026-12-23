@@ -22,6 +22,10 @@ export function DeleteCompanionUpload(arg1) {
   return window['go']['app']['App']['DeleteCompanionUpload'](arg1);
 }
 
+export function DownloadAndInstallBundledUpdate(arg1) {
+  return window['go']['app']['App']['DownloadAndInstallBundledUpdate'](arg1);
+}
+
 export function DownloadAndInstallUpdate(arg1) {
   return window['go']['app']['App']['DownloadAndInstallUpdate'](arg1);
 }

@@ -50,7 +50,7 @@
 - **System Tray Mini-HUD**: Minimize to tray with live active-download count and aggregate transfer speed in the tray tooltip/menu, plus **Pause All**, **Resume All**, **Open**, and **Quit** actions.
 - **LAN Phone Companion**: Opt-in local-network web dashboard (`0.0.0.0:6890`, disabled by default) accessible from your phone via a pure-Go offline QR code (no mobile app required). Supports live SSE task synchronization, remote Add/Pause/Resume/Delete, synced desktop theme & accent color, bidirectional **Shutdown PC when all finish** toggle, optional 6-digit PIN lock (`HttpOnly` cookie + per-IP rate limiting), and two-way LAN file transfers (**Phone → Desktop** uploads into `CompanionUploads/` with in-app management, and **Desktop → Phone** file sharing + completed downloads with HTTP `Range` resume).
 - **Browser Extension**: Localhost HTTP bridge (`127.0.0.1:6800`) exposing `/health`, `/api/status`, and `POST /api/downloads` with CORS preflight support. See [extension/README.md](extension/README.md) for setup and API schemas.
-- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.2` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
+- **Auto-Updater**: Checks GitHub Releases dynamically by tag version (`v1.6.3` baseline), selects OS-appropriate assets (`_windows-setup.exe` / `_linux-portable.tar.gz`), verifies SHA-256 against `win-sha256.txt` / `linux-sha256.txt`, and renders Markdown release notes.
 - **Logging & About**: Appends runtime logs to `argon.log` in the app data directory, accessible directly from **Settings → About → Open Log File**.
 
 ---
