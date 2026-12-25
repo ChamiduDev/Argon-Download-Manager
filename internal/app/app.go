@@ -519,6 +519,7 @@ func (a *App) QuitApp() error {
 		a.stopTray()
 		a.stopTray = nil
 	}
+	system.ClearTaskbarProgress()
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
 	}
@@ -538,6 +539,7 @@ func (a *App) Shutdown(ctx context.Context) {
 		a.stopTray()
 		a.stopTray = nil
 	}
+	system.ClearTaskbarProgress()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -621,6 +623,7 @@ func (a *App) EmitDownloadsUpdate(list []types.Download) {
 		sigBuilder.WriteByte(';')
 	}
 	system.UpdateTrayHUD(active, downBps)
+	system.UpdateTaskbarFromDownloads(list)
 	if a.companionSrv != nil {
 		sig := sigBuilder.String()
 		a.companionSigMu.Lock()
