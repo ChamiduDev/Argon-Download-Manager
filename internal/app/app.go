@@ -29,6 +29,7 @@ import (
 
 	"flashget-go/internal/companion"
 	"flashget-go/internal/engine"
+	"flashget-go/internal/media"
 	"flashget-go/internal/scheduler"
 	"flashget-go/internal/storage"
 	"flashget-go/internal/system"
@@ -640,6 +641,27 @@ func (a *App) EmitDownloadsUpdate(list []types.Download) {
 }
 
 func (a *App) EmitDownloadCompleted(d types.Download) {
+	if a.ctx != nil && a.mgr != nil {
+		cfg := a.mgr.Settings()
+		if system.ShouldNotify(cfg, system.NotifyComplete) {
+			dlID := d.ID
+			system.SendNativeNotification(a.ctx, system.NotificationRequest{
+				Kind:           system.NotifyComplete,
+				DownloadID:     dlID,
+				Title:          "Download Complete",
+				Message:        d.Name,
+				ActionLabel:    "Open Folder",
+				ActionID:       "open-folder",
+				IncludeActions: cfg.NotifyActionsEnabled,
+				OnAction: func(act string) {
+					if act == "open-folder" {
+						a.RestoreWindow()
+						_ = a.OpenDownloadFolder(dlID)
+					}
+				},
+			})
+		}
+	}
 	if a.ctx != nil {
 		if a.hiddenToTray.Load() {
 			a.RestoreWindow()
@@ -648,9 +670,50 @@ func (a *App) EmitDownloadCompleted(d types.Download) {
 	}
 }
 
+func (a *App) EmitDownloadFailed(d types.Download) {
+	if a.ctx != nil && a.mgr != nil {
+		cfg := a.mgr.Settings()
+		if system.ShouldNotify(cfg, system.NotifyFailed) {
+			dlID := d.ID
+			msg := d.Name
+			if d.Error != "" {
+				msg += " — " + d.Error
+			}
+			system.SendNativeNotification(a.ctx, system.NotificationRequest{
+				Kind:           system.NotifyFailed,
+				DownloadID:     dlID,
+				Title:          "Download Failed",
+				Message:        msg,
+				ActionLabel:    "Retry",
+				ActionID:       "retry",
+				IncludeActions: cfg.NotifyActionsEnabled,
+				OnAction: func(act string) {
+					if act == "retry" {
+						a.RestoreWindow()
+						_ = a.RetryDownload(dlID)
+					}
+				},
+			})
+		}
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "download:failed", d)
+	}
+}
+
 func (a *App) EmitNotice(title, message string) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "app:notice", map[string]string{"title": title, "message": message})
+	}
+}
+
+func (a *App) EmitPostAction(id, status, errMsg string) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "download:post-action", map[string]string{
+			"id":     id,
+			"status": status,
+			"error":  errMsg,
+		})
 	}
 }
 
@@ -886,6 +949,10 @@ func (a *App) RefreshLink(id, url string) error {
 
 func (a *App) RefreshTaskURL(id, newURL string) error {
 	return a.mgr.RefreshTaskURL(id, newURL)
+}
+
+func (a *App) ReLinkDownload(id, newURL, headers string) error {
+	return a.mgr.ReLinkDownload(id, newURL, headers)
 }
 
 func (a *App) RegisterMagnetHandler() error {
@@ -1226,4 +1293,182 @@ func (a *App) GetOneTimeShutdown() (bool, error) {
 		return false, nil
 	}
 	return a.mgr.OneTimeShutdown(), nil
+}
+
+func (a *App) GetMediaToolStatus() media.ToolStatus {
+	return media.GetMediaToolStatus(a.ctx, "")
+}
+
+func (a *App) InstallYtdlp() error {
+	return media.InstallYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "media:tools-progress", map[string]any{
+				"stage":      stage,
+				"downloaded": downloaded,
+				"total":      total,
+			})
+		}
+	})
+}
+
+func (a *App) UpdateYtdlp() error {
+	return media.UpdateYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "media:tools-progress", map[string]any{
+				"stage":      stage,
+				"downloaded": downloaded,
+				"total":      total,
+			})
+		}
+	})
+}
+
+func (a *App) ProbeMediaURL(rawURL string) (media.MediaProbeResult, error) {
+	return media.ProbeMediaURL(a.ctx, "", rawURL)
+}
+
+func (a *App) StartMediaDownload(req media.MediaDownloadRequest) (string, error) {
+	saveDir := a.cachedSaveDir()
+	if saveDir == "" && a.mgr != nil {
+		saveDir = a.mgr.Settings().SaveDir
+	}
+	outPath, err := media.DownloadMedia(a.ctx, "", saveDir, req, func(p media.MediaDownloadProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "media:download-progress", p)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	if a.store != nil && outPath != "" {
+		var sz int64
+		if info, stErr := os.Stat(outPath); stErr == nil {
+			sz = info.Size()
+		}
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			title = strings.TrimSuffix(filepath.Base(outPath), filepath.Ext(outPath))
+		}
+		var randBuf [8]byte
+		_, _ = rand.Read(randBuf[:])
+		item := types.MediaHistoryItem{
+			ID:            "mh-" + hex.EncodeToString(randBuf[:]),
+			Title:         title,
+			URL:           req.URL,
+			Thumbnail:     req.Thumbnail,
+			FormatLabel:   req.FormatLabel,
+			FilePath:      outPath,
+			FileSizeBytes: sz,
+			DurationText:  req.DurationText,
+			CompletedAt:   time.Now().UnixMilli(),
+		}
+		if err := a.store.InsertMediaHistory(item); err == nil && a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "media:history-updated", nil)
+		}
+	}
+	return outPath, nil
+}
+
+func (a *App) ListMediaHistory() ([]types.MediaHistoryItem, error) {
+	if a.store == nil {
+		return []types.MediaHistoryItem{}, nil
+	}
+	return a.store.ListMediaHistory()
+}
+
+func (a *App) resolveMediaHistoryPath(it types.MediaHistoryItem) (string, error) {
+	if _, stErr := os.Stat(it.FilePath); stErr == nil {
+		return it.FilePath, nil
+	}
+	// Fallback for legacy/non-UTF8-stdout entries: match [<id>].<ext> in the same folder.
+	base := filepath.Base(it.FilePath)
+	if idx := strings.LastIndex(base, "["); idx >= 0 {
+		suffix := base[idx:]
+		dir := filepath.Dir(it.FilePath)
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), suffix) {
+					resolved := filepath.Join(dir, e.Name())
+					it.FilePath = resolved
+					if info, iErr := e.Info(); iErr == nil {
+						it.FileSizeBytes = info.Size()
+					}
+					if a.store != nil {
+						_ = a.store.InsertMediaHistory(it)
+					}
+					return resolved, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("file no longer exists on disk: %s", base)
+}
+
+func (a *App) OpenMediaHistoryFile(id string) error {
+	if a.store == nil {
+		return errors.New("history store unavailable")
+	}
+	it, ok, err := a.store.GetMediaHistoryItem(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("history entry not found")
+	}
+	p, err := a.resolveMediaHistoryPath(it)
+	if err != nil {
+		return err
+	}
+	return system.OpenFolder(p)
+}
+
+func (a *App) PlayMediaHistoryFile(id string) error {
+	if a.store == nil {
+		return errors.New("history store unavailable")
+	}
+	it, ok, err := a.store.GetMediaHistoryItem(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("history entry not found")
+	}
+	p, err := a.resolveMediaHistoryPath(it)
+	if err != nil {
+		return err
+	}
+	return system.OpenFile(p)
+}
+
+func (a *App) DeleteMediaHistoryItem(id string, deleteFile bool) error {
+	if a.store == nil {
+		return nil
+	}
+	if deleteFile {
+		if it, ok, err := a.store.GetMediaHistoryItem(id); err == nil && ok && it.FilePath != "" {
+			if err := os.Remove(it.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("delete file: %w", err)
+			}
+		}
+	}
+	if err := a.store.DeleteMediaHistoryItem(id); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "media:history-updated", nil)
+	}
+	return nil
+}
+
+func (a *App) ClearMediaHistory() error {
+	if a.store == nil {
+		return nil
+	}
+	if err := a.store.ClearMediaHistory(); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "media:history-updated", nil)
+	}
+	return nil
 }

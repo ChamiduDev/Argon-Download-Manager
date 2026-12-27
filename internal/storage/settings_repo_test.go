@@ -53,3 +53,39 @@ func TestTrayModeLegacyMigrationAndPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationSettingsDefaultsAndPersistence(t *testing.T) {
+	store, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	// Legacy JSON missing notification fields must populate safe true defaults.
+	if _, err := store.db.Exec(`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, settingsKey, `{"maxActive":3}`); err != nil {
+		t.Fatalf("insert legacy json: %v", err)
+	}
+	loaded, err := store.LoadSettings()
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	if !loaded.NotificationsEnabled || !loaded.NotifyOnComplete || !loaded.NotifyOnFailed || !loaded.NotifyActionsEnabled {
+		t.Fatalf("expected all notification defaults true, got %+v", loaded)
+	}
+
+	// Explicit false toggles must persist across SaveSettings -> LoadSettings.
+	loaded.NotificationsEnabled = false
+	loaded.NotifyOnComplete = false
+	loaded.NotifyOnFailed = true
+	loaded.NotifyActionsEnabled = false
+	if err := store.SaveSettings(loaded); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	reloaded, err := store.LoadSettings()
+	if err != nil {
+		t.Fatalf("reload settings: %v", err)
+	}
+	if reloaded.NotificationsEnabled || reloaded.NotifyOnComplete || !reloaded.NotifyOnFailed || reloaded.NotifyActionsEnabled {
+		t.Fatalf("notification settings did not round-trip: %+v", reloaded)
+	}
+}

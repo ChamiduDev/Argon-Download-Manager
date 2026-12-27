@@ -39,6 +39,38 @@ func InTimeWindow(now time.Time, startHHMM, endHHMM string) bool {
 	return cur >= start || cur < end
 }
 
+// MatchBandwidthRule returns the highest-priority enabled bandwidth rule active at now.
+func MatchBandwidthRule(rules []types.BandwidthRule, now time.Time) (types.BandwidthRule, bool) {
+	var best types.BandwidthRule
+	matched := false
+	wd := int(now.Weekday())
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		if len(r.Days) > 0 {
+			dayOK := false
+			for _, d := range r.Days {
+				if d == wd {
+					dayOK = true
+					break
+				}
+			}
+			if !dayOK {
+				continue
+			}
+		}
+		if !InTimeWindow(now, r.StartTime, r.EndTime) {
+			continue
+		}
+		if !matched || r.Priority > best.Priority {
+			best = r
+			matched = true
+		}
+	}
+	return best, matched
+}
+
 type Callbacks struct {
 	GetSettings  func() types.Settings
 	OnStartAll   func()

@@ -23,12 +23,14 @@ type noopEmitter struct{}
 
 func (noopEmitter) EmitDownloadsUpdate([]types.Download) {}
 func (noopEmitter) EmitDownloadCompleted(types.Download) {}
+func (noopEmitter) EmitDownloadFailed(types.Download)    {}
 func (noopEmitter) EmitNotice(string, string)            {}
 func (noopEmitter) EmitAllFinished()                     {}
 func (noopEmitter) EmitOneTimeShutdown(bool)             {}
 func (noopEmitter) EmitSettingsUpdated(types.Settings)                   {}
 func (noopEmitter) EmitThrottleState(types.ThrottleState)                {}
 func (noopEmitter) EmitBandwidthCapWarning(int, int64, float64)          {}
+func (noopEmitter) EmitPostAction(string, string, string)                {}
 
 func TestManagerMultiSegmentHTTPAndPriority(t *testing.T) {
 	payload := bytes.Repeat([]byte("FlashGetGoPayload-0123456789ABCDEF"), 4096) // ~131 KB
@@ -984,4 +986,123 @@ func TestMagnetDirectAddWithoutPriorInspect(t *testing.T) {
 			t.Fatalf("expected magnet task downloading or queued, got %s", d.Status)
 		}
 	}
+}
+
+func TestHTTP403RangeFallbackAndReLink(t *testing.T) {
+	payload := bytes.Repeat([]byte("Argon403FallbackTestPayload!"), 1024)
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/range403.bin":
+			// Reject HEAD and Range GETs with 403, allow plain single-connection GET.
+			if r.Method == http.MethodHead || r.Header.Get("Range") != "" {
+				http.Error(w, "range forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		case "/hotlink.bin":
+			if r.Header.Get("Referer") != "https://trusted.example/" {
+				http.Error(w, "hotlink forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(payload)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	tmpDir := t.TempDir()
+	cfg := types.DefaultSettings()
+	cfg.SaveDir = tmpDir
+	cfg.Segments = 4
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr, err := NewManager(ctx, store, cfg, noopEmitter{})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// 1. 403 on HEAD/Range falls back to single GET and completes cleanly.
+	res, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/range403.bin", Dir: tmpDir, Segments: 4}})
+	if err != nil || res.Added != 1 {
+		t.Fatalf("AddDownloads range403 failed: %+v err=%v", res, err)
+	}
+
+	// 2. Hotlink-protected URL initially fails with 403 forbidden message, then succeeds via ReLinkDownload with Referer.
+	res2, err := mgr.AddDownloads([]types.Request{{URL: srv.URL + "/hotlink.bin", Dir: tmpDir, Segments: 1}})
+	if err != nil || res2.Added != 1 {
+		t.Fatalf("AddDownloads hotlink failed: %+v err=%v", res2, err)
+	}
+
+	var hotlinkID string
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		list := mgr.ListDownloads()
+		var rangeDone bool
+		for _, d := range list {
+			if d.Name == "range403.bin" && d.Status == types.StatusCompleted {
+				rangeDone = true
+			}
+			if d.Name == "hotlink.bin" && d.Status == types.StatusExpired {
+				hotlinkID = d.ID
+				if !strings.Contains(strings.ToLower(d.Error), "403") || !strings.Contains(strings.ToLower(d.Error), "forbidden") {
+					t.Fatalf("expected 403 forbidden message, got %q", d.Error)
+				}
+			}
+		}
+		if rangeDone && hotlinkID != "" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if hotlinkID == "" {
+		t.Fatalf("timed out waiting for range403 completion and hotlink 403 failure: %+v", mgr.ListDownloads())
+	}
+
+	for _, d := range mgr.ListDownloads() {
+		if d.Name == "range403.bin" {
+			c, e := mgr.VerifyChecksum(d.ID, "sha256", expectedHash)
+			if e != nil || c.Match == nil || !*c.Match {
+				t.Fatalf("range403.bin checksum mismatch: %+v err=%v", c, e)
+			}
+		}
+	}
+
+	if err := mgr.ReLinkDownload(hotlinkID, "", "Referer: https://trusted.example/"); err != nil {
+		t.Fatalf("ReLinkDownload with Referer failed: %v", err)
+	}
+
+	deadline2 := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline2) {
+		for _, d := range mgr.ListDownloads() {
+			if d.ID == hotlinkID && d.Status == types.StatusCompleted {
+				c, e := mgr.VerifyChecksum(hotlinkID, "sha256", expectedHash)
+				if e != nil || c.Match == nil || !*c.Match {
+					t.Fatalf("hotlink.bin checksum mismatch: %+v err=%v", c, e)
+				}
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for hotlink.bin to complete after ReLinkDownload")
 }

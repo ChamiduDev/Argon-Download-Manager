@@ -120,6 +120,18 @@ CREATE TABLE IF NOT EXISTS bandwidth_usage (
 	uploaded    INTEGER NOT NULL DEFAULT 0,
 	boost_bytes INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS media_history (
+	id              TEXT PRIMARY KEY,
+	title           TEXT NOT NULL,
+	url             TEXT NOT NULL,
+	thumbnail       TEXT NOT NULL DEFAULT '',
+	format_label    TEXT NOT NULL DEFAULT '',
+	file_path       TEXT NOT NULL,
+	file_size_bytes INTEGER NOT NULL DEFAULT 0,
+	duration_text   TEXT NOT NULL DEFAULT '',
+	completed_at    INTEGER NOT NULL
+);
 `
 	_, err := db.Exec(schema)
 	if err != nil {
@@ -128,5 +140,10 @@ CREATE TABLE IF NOT EXISTS bandwidth_usage (
 	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN segment_count INTEGER NOT NULL DEFAULT 8;`)
 	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN schedule_mode TEXT NOT NULL DEFAULT 'none';`)
 	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN mirror_urls TEXT NOT NULL DEFAULT '[]';`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN verify_sha256 INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN expected_sha256 TEXT NOT NULL DEFAULT '';`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN auto_extract INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN post_command TEXT NOT NULL DEFAULT '';`)
+	_, _ = db.Exec(`ALTER TABLE downloads ADD COLUMN post_action_status TEXT NOT NULL DEFAULT '';`)
 	return nil
 }

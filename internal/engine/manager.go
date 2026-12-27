@@ -22,12 +22,14 @@ import (
 type EventEmitter interface {
 	EmitDownloadsUpdate(list []types.Download)
 	EmitDownloadCompleted(d types.Download)
+	EmitDownloadFailed(d types.Download)
 	EmitNotice(title, message string)
 	EmitAllFinished()
 	EmitOneTimeShutdown(enabled bool)
 	EmitSettingsUpdated(cfg types.Settings)
 	EmitThrottleState(st types.ThrottleState)
 	EmitBandwidthCapWarning(pct int, monthDown int64, capGB float64)
+	EmitPostAction(id, status, errMsg string)
 }
 
 type Manager struct {
@@ -112,6 +114,14 @@ func (m *Manager) syncFlagsLocked() {
 		if t.ScheduleMode == "day" || t.ScheduleMode == "night" || t.ScheduleAt > 0 || t.ScheduleStop > 0 {
 			if t.Status == types.StatusQueued || t.Status == types.StatusDownloading || t.Status == types.StatusReconnecting {
 				scheduled = true
+			}
+		}
+	}
+	if !scheduled {
+		for _, r := range m.settings.BandwidthRules {
+			if r.Enabled {
+				scheduled = true
+				break
 			}
 		}
 	}
@@ -523,10 +533,14 @@ func (m *Manager) AddDownloads(reqs []types.Request) (types.AddResult, error) {
 			TempPath:      savePath + ".fgpart",
 			Sequential:    r.Sequential,
 			AddedAt:       time.Now().UnixMilli(),
-			ScheduleMode:  schedMode,
-			ScheduleAt:    r.ScheduleAt,
-			ScheduleStop:  r.ScheduleStop,
-			Segments:      segs,
+			ScheduleMode:   schedMode,
+			ScheduleAt:     r.ScheduleAt,
+			ScheduleStop:   r.ScheduleStop,
+			VerifySHA256:   r.VerifySHA256,
+			ExpectedSHA256: r.ExpectedSHA256,
+			AutoExtract:    r.AutoExtract,
+			PostCommand:    r.PostCommand,
+			Segments:       segs,
 			Packets:       pkts,
 			HeadersRaw:    r.Headers,
 			Cookies:       cookies,
@@ -637,14 +651,18 @@ func (m *Manager) RetryDownload(id string) error {
 }
 
 func (m *Manager) RefreshLink(id, rawURL string) error {
-	return m.RefreshTaskURL(id, rawURL)
+	return m.ReLinkDownload(id, rawURL, "")
 }
 
 func (m *Manager) RefreshTaskURL(id, newURL string) error {
+	return m.ReLinkDownload(id, newURL, "")
+}
+
+// ReLinkDownload updates a paused/failed/expired HTTP task's URL and/or custom headers
+// (such as Referer or Cookie), verifies size and Range compatibility, and resumes it.
+func (m *Manager) ReLinkDownload(id, newURL, headers string) error {
 	newURL = strings.TrimSpace(newURL)
-	if err := system.ValidateURL(newURL); err != nil {
-		return err
-	}
+	headers = strings.TrimSpace(headers)
 
 	m.mu.Lock()
 	t := m.findLocked(id)
@@ -660,9 +678,25 @@ func (m *Manager) RefreshTaskURL(id, newURL string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("cannot refresh link while task is %s", t.Status)
 	}
+	if newURL == "" {
+		newURL = t.URL
+	}
+	if err := system.ValidateURL(newURL); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if headers != "" {
+		if _, err := system.ParseHeaders(headers); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
 	oldSize := t.Size
 	oldDownloaded := t.Downloaded
 	headersRaw := t.HeadersRaw
+	if headers != "" {
+		headersRaw = headers
+	}
 	cookies := t.Cookies
 	m.mu.Unlock()
 
@@ -689,6 +723,9 @@ func (m *Manager) RefreshTaskURL(id, newURL string) error {
 		return fmt.Errorf("cannot refresh link while task is %s", t.Status)
 	}
 	t.URL = newURL
+	if headers != "" {
+		t.HeadersRaw = headers
+	}
 	t.ActiveMirror = ""
 	t.Error = ""
 	etagChanged := t.ETag != "" && probe.ETag != "" && t.ETag != probe.ETag
@@ -928,6 +965,21 @@ func (m *Manager) CheckScheduleTick(nowMs int64) {
 			_ = m.store.SaveProgress(t)
 			changed = true
 		}
+	}
+	if !m.throttled {
+		targetKBps := m.settings.DownLimit
+		if rule, ok := scheduler.MatchBandwidthRule(m.settings.BandwidthRules, nowTime); ok {
+			if rule.CapBps <= 0 {
+				targetKBps = 0
+			} else {
+				kbps := int(rule.CapBps / 1024)
+				if kbps < 1 {
+					kbps = 1
+				}
+				targetKBps = kbps
+			}
+		}
+		m.downLimiter.SetLimitKBps(targetKBps)
 	}
 	if m.promoteLocked() || changed {
 		m.emitSnapshotLocked()
@@ -1261,6 +1313,7 @@ func (m *Manager) onWorkerDone(id string, err error) {
 	}
 
 	var completed *types.Download
+	var failed *types.Download
 	if err != nil {
 		var exp *LinkExpiredError
 		var pauseErr *TransientPauseError
@@ -1273,6 +1326,10 @@ func (m *Manager) onWorkerDone(id string, err error) {
 		}
 		t.Error = err.Error()
 		m.stopWorkerLocked(t)
+		if t.Status == types.StatusFailed || t.Status == types.StatusExpired {
+			cp := *t
+			failed = &cp
+		}
 	} else {
 		if t.Size <= 0 && t.Downloaded > 0 {
 			t.Size = t.Downloaded
@@ -1336,12 +1393,40 @@ func (m *Manager) onWorkerDone(id string, err error) {
 		m.oneTimeShutdown = false
 		resetOnce = true
 	}
+	defaultsCopy := m.settings
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
+
+	if completed != nil && (completed.VerifySHA256 || completed.AutoExtract || completed.PostCommand != "" ||
+		defaultsCopy.DefaultVerifySHA256 || defaultsCopy.DefaultAutoExtract || defaultsCopy.DefaultPostCommand != "") {
+		go func(dl types.Download, defs types.Settings) {
+			statusMsg, postErr := RunPostDownloadActions(m.rootCtx, &dl, defs)
+			errMsg := ""
+			if postErr != nil {
+				errMsg = postErr.Error()
+				if statusMsg != "" {
+					statusMsg += "; " + errMsg
+				} else {
+					statusMsg = errMsg
+				}
+			}
+			m.mu.Lock()
+			if cur := m.findLocked(dl.ID); cur != nil {
+				cur.PostActionStatus = statusMsg
+				_ = m.store.UpdateDownloadMeta(cur)
+				m.emitSnapshotLocked()
+			}
+			m.mu.Unlock()
+			m.emitter.EmitPostAction(dl.ID, statusMsg, errMsg)
+		}(*completed, defaultsCopy)
+	}
 
 	if m.emitter != nil {
 		if completed != nil {
 			m.emitter.EmitDownloadCompleted(*completed)
+		}
+		if failed != nil {
+			m.emitter.EmitDownloadFailed(*failed)
 		}
 		m.emitter.EmitDownloadsUpdate(snap)
 		if resetOnce {

@@ -82,6 +82,7 @@
     ['paused', 'Paused', 'pause', t => t.status === 'paused'],
     ['completed', 'Completed', 'check', t => t.status === 'completed' || t.status === 'seeding'],
     ['torrents', 'Torrents', 'magnet', t => t.type !== 'http'],
+    ['video', 'Video Downloader', 'video', null],
     ['companion', 'Phone Companion', 'link', null]
   ];
   let tasks = [], settings = {}, filter = 'all', query = '', sysAccent = null, onceShutdown = false;
@@ -102,19 +103,21 @@
   $('#nav').innerHTML = FILTERS.map(([k, label, ic]) =>
     `<button data-filter="${k}">${icon(ic)}<span>${label}</span><span class="count num"></span></button>`).join('');
   function showMainPane(mode) {
-    const isComp = mode === 'companion';
-    $('#downloadsPane').hidden = isComp;
-    $('#companionPane').hidden = !isComp;
-    if (isComp) {
+    $('#downloadsPane').hidden = mode !== 'downloads';
+    $('#companionPane').hidden = mode !== 'companion';
+    $('#videoPane').hidden = mode !== 'video';
+    if (mode === 'companion') {
       refreshCompanionUI();
       refreshSharedFiles();
       refreshCompanionUploads();
+    } else if (mode === 'video') {
+      refreshVideoToolStatus();
     }
   }
   $('#nav').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     filter = b.dataset.filter;
-    showMainPane(filter === 'companion' ? 'companion' : 'downloads');
+    showMainPane(filter === 'companion' ? 'companion' : (filter === 'video' ? 'video' : 'downloads'));
     render();
   });
   $('#searchInput').addEventListener('input', e => {
@@ -572,6 +575,7 @@
     $('#inRefreshLinkURL').value = t.url || '';
     const errEl = $('#refreshLinkError');
     errEl.hidden = true; errEl.textContent = '';
+    if ($('#inRefreshLinkHeaders')) $('#inRefreshLinkHeaders').value = '';
     $('#btnRefreshLink').disabled = false;
     $('#btnRefreshLink').textContent = 'Verify & Resume';
     $('#dlgRefreshLink').showModal();
@@ -581,8 +585,9 @@
   $('#formRefreshLink').onsubmit = async e => {
     e.preventDefault();
     const url = normalizeUrl($('#inRefreshLinkURL').value);
+    const headers = $('#inRefreshLinkHeaders') ? $('#inRefreshLinkHeaders').value.trim() : '';
     const errEl = $('#refreshLinkError');
-    if (!/^https?:\/\//i.test(url)) {
+    if (url && !/^https?:\/\//i.test(url)) {
       errEl.textContent = 'Enter a valid http or https URL.';
       errEl.hidden = false;
       return;
@@ -592,7 +597,11 @@
     btn.disabled = true;
     btn.textContent = 'Verifying…';
     try {
-      await Backend.RefreshTaskURL(refreshTargetId, url);
+      if (Backend.ReLinkDownload) {
+        await Backend.ReLinkDownload(refreshTargetId, url, headers);
+      } else {
+        await Backend.RefreshTaskURL(refreshTargetId, url);
+      }
       $('#dlgRefreshLink').close();
       toast('Link refreshed', 'Download verified and resumed.');
     } catch (err) {
@@ -1449,7 +1458,20 @@
   });
 
   Backend.on('downloads:update', onUpdate);
-  Backend.on('download:completed', t => toast('Download complete', t.name));
+  Backend.on('download:completed', t => {
+    if (settings.notificationsEnabled === false || settings.notifyOnComplete === false) return;
+    const actions = settings.notifyActionsEnabled !== false && t && t.id
+      ? [['Open Folder', () => run(Backend.OpenDownloadFolder(t.id)), 'primary']]
+      : [];
+    toast('Download complete', (t && t.name) || 'Completed', actions, 6000);
+  });
+  Backend.on('download:failed', t => {
+    if (settings.notificationsEnabled === false || settings.notifyOnFailed === false) return;
+    const actions = settings.notifyActionsEnabled !== false && t && t.id
+      ? [['Retry', () => run(Backend.RetryDownload(t.id)), 'primary']]
+      : [];
+    toast('Download failed', (t && (t.error ? `${t.name}: ${t.error}` : t.name)) || 'Transfer failed', actions, 7000);
+  });
   Backend.on('app:notice', n => toast(n.title, n.message));
   Backend.on('app:drop-link', payload => {
     const url = payload && payload.url ? payload.url : '';
@@ -1557,6 +1579,294 @@
   Backend.on('shutdown:warning', showShutdown);
   Backend.on('shutdown:once', syncOnceShutdown);
   Backend.on('shutdown:executed', () => { endShutdown(); toast('Shutdown (simulated)', 'The PC would power off now.'); });
+  Backend.on('download:post-action', ({ status, error }) => {
+    if (error) toast('Post-download action failed', error);
+    else if (status) toast('Post-download action', status);
+  });
+
+  /* ---------- Video Downloader (on-demand yt-dlp) ---------- */
+  let lastProbedMedia = null;
+  async function refreshMediaHistory() {
+    if (Backend.isMock || !$('#videoHistoryCard')) return;
+    try {
+      const list = await Backend.ListMediaHistory();
+      const items = Array.isArray(list) ? list : [];
+      $('#mediaHistoryCount').textContent = String(items.length);
+      $('#btnClearMediaHistory').disabled = items.length === 0;
+      $('#mediaHistoryEmpty').hidden = items.length > 0;
+      const box = $('#mediaHistoryList');
+      box.innerHTML = items.map(it => {
+        const thumbHtml = it.thumbnail
+          ? `<img src="${esc(it.thumbnail)}" alt="">`
+          : icon('video');
+        const durHtml = it.durationText
+          ? `<span class="video-dur-badge num">${esc(it.durationText)}</span>`
+          : '';
+        const metaParts = [];
+        if (it.formatLabel) metaParts.push(esc(it.formatLabel));
+        if (it.fileSizeBytes > 0) metaParts.push(bytes(it.fileSizeBytes));
+        if (it.completedAt > 0) metaParts.push(new Date(it.completedAt).toLocaleDateString());
+        return `<div class="mh-row" data-mhid="${esc(it.id)}">
+          <div class="mh-thumb">${thumbHtml}${durHtml}</div>
+          <div class="mh-info">
+            <div class="mh-title" title="${esc(it.title)}">${esc(it.title)}</div>
+            <div class="mh-meta">${metaParts.join(' · ')}</div>
+          </div>
+          <div class="mh-acts">
+            <button type="button" class="btn small" data-mh-open="${esc(it.id)}" title="Open folder"><span class="i">${icon('folder')}</span>Open File</button>
+            <button type="button" class="btn small primary" data-mh-play="${esc(it.id)}" title="Play in default player"><span class="i">${icon('play')}</span>Play</button>
+            <button type="button" class="icon-btn danger" data-mh-del="${esc(it.id)}" title="Delete from history">${icon('trash')}</button>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (_) {}
+  }
+
+  async function refreshVideoToolStatus() {
+    if (Backend.isMock || !$('#videoPane')) return;
+    try {
+      const st = await Backend.GetMediaToolStatus();
+      const installed = Boolean(st && st.ytdlpInstalled);
+      $('#videoSetupCard').hidden = installed;
+      $('#videoDownloaderCard').hidden = !installed;
+      $('#videoHistoryCard').hidden = !installed;
+      $('#ytdlpVersionBadge').hidden = !installed || !st.ytdlpVersion;
+      $('#btnUpdateYtdlp').hidden = !installed;
+      if (installed && st.ytdlpVersion) {
+        $('#ytdlpVersionBadge').textContent = `yt-dlp ${st.ytdlpVersion}`;
+      }
+      if (installed) {
+        refreshMediaHistory();
+      }
+    } catch (_) {}
+  }
+  Backend.on('media:history-updated', () => refreshMediaHistory());
+  Backend.on('media:tools-progress', ({ stage, downloaded, total }) => {
+    const wrap = $('#mediaToolsProgWrap'), bar = $('#mediaToolsProgBar'), txt = $('#mediaToolsProgText');
+    if (!wrap) return;
+    wrap.hidden = false;
+    const prefix = stage ? `${stage} ` : '';
+    if (Number.isFinite(total) && total > 0) {
+      const p = Math.max(0, Math.min(100, (downloaded / total) * 100));
+      bar.classList.remove('indeterminate');
+      bar.style.width = p.toFixed(1) + '%';
+      txt.textContent = total === 1 ? prefix.trim() : `${prefix}${bytes(downloaded)} / ${bytes(total)} (${p.toFixed(0)}%)`;
+    } else {
+      bar.classList.add('indeterminate');
+      bar.style.width = '100%';
+      txt.textContent = downloaded > 0 ? `${prefix}${bytes(downloaded)}…` : (prefix.trim() || 'Working…');
+    }
+  });
+  let mediaDlToken = 0;
+  Backend.on('media:download-progress', ({ stage, percent, speed, sizeText, eta: etaVal }) => {
+    const wrap = $('#mediaDlProgWrap'), bar = $('#mediaDlProgBar'), badge = $('#mediaDlStatusBadge'), tel = $('#mediaDlTelemetry'), pctEl = $('#mediaDownloadPct');
+    if (!wrap || !mediaDlToken) return;
+    wrap.hidden = false;
+    const p = Math.max(0, Math.min(100, Number(percent) || 0));
+    bar.classList.remove('indeterminate');
+    bar.style.width = p.toFixed(1) + '%';
+    if (badge) badge.textContent = stage || 'Downloading';
+    if (pctEl) pctEl.textContent = `${p.toFixed(1)}%`;
+    if (tel) {
+      const parts = [];
+      if (speed) parts.push(speed);
+      if (sizeText) parts.push(sizeText);
+      if (etaVal) parts.push(`ETA ${etaVal}`);
+      tel.textContent = parts.join(' · ');
+    }
+  });
+  if ($('#mediaUrlInput') && $('#btnClearMediaUrl')) {
+    const syncClearBtn = () => {
+      $('#btnClearMediaUrl').hidden = !$('#mediaUrlInput').value;
+    };
+    $('#mediaUrlInput').addEventListener('input', syncClearBtn);
+    $('#btnClearMediaUrl').onclick = () => {
+      $('#mediaUrlInput').value = '';
+      syncClearBtn();
+      $('#mediaMetaCard').hidden = true;
+      $('#mediaDlError').hidden = true;
+      lastProbedMedia = null;
+      $('#mediaUrlInput').focus();
+    };
+  }
+  if ($('#btnInstallYtdlp')) {
+    $('#btnInstallYtdlp').onclick = async () => {
+      const btn = $('#btnInstallYtdlp'), errEl = $('#mediaToolsError');
+      btn.disabled = true;
+      errEl.hidden = true;
+      $('#mediaToolsProgWrap').hidden = false;
+      $('#mediaToolsProgBar').classList.add('indeterminate');
+      $('#mediaToolsProgBar').style.width = '100%';
+      $('#mediaToolsProgText').textContent = 'Preparing yt-dlp download…';
+      try {
+        await Backend.InstallYtdlp();
+        await refreshVideoToolStatus();
+        toast('yt-dlp installed', 'Video Downloader is ready.');
+      } catch (err) {
+        errEl.textContent = String(err);
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+  if ($('#btnUpdateYtdlp')) {
+    $('#btnUpdateYtdlp').onclick = async () => {
+      const btn = $('#btnUpdateYtdlp');
+      btn.disabled = true;
+      try {
+        await Backend.UpdateYtdlp();
+        await refreshVideoToolStatus();
+        toast('yt-dlp checked', 'yt-dlp is up to date.');
+      } catch (err) {
+        toast('yt-dlp update failed', String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+  if ($('#btnProbeMedia')) {
+    $('#btnProbeMedia').onclick = async () => {
+      const rawUrl = ($('#mediaUrlInput').value || '').trim();
+      const errEl = $('#mediaDlError'), btn = $('#btnProbeMedia');
+      errEl.hidden = true;
+      if (!/^https?:\/\//i.test(rawUrl)) {
+        errEl.textContent = 'Enter a valid http or https URL.';
+        errEl.hidden = false;
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Probing…';
+      try {
+        const res = await Backend.ProbeMediaURL(rawUrl);
+        $('#mediaTitle').textContent = res.title || 'Media ready';
+        const dur = Math.round(Number(res.durationSec) || 0);
+        const durText = dur > 0 ? `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')}` : '';
+        $('#mediaDuration').textContent = durText;
+        if (res.thumbnail) {
+          $('#mediaThumb').src = res.thumbnail;
+          $('#mediaThumbWrap').hidden = false;
+        } else {
+          $('#mediaThumbWrap').hidden = true;
+        }
+        const fmts = Array.isArray(res.formats) ? res.formats : [];
+        const summaryTokens = [];
+        const seenRes = new Set();
+        for (const f of fmts) {
+          const tok = f.kind === 'audio' ? `Audio ${String(f.ext || '').toUpperCase()}` : f.resolution;
+          if (tok && !seenRes.has(tok)) {
+            seenRes.add(tok);
+            summaryTokens.push(tok);
+            if (summaryTokens.length >= 4) break;
+          }
+        }
+        $('#mediaFormatSummary').textContent = summaryTokens.join(' · ') || 'Ready to download';
+        lastProbedMedia = { title: res.title || '', thumbnail: res.thumbnail || '', durationText: durText };
+
+        const sel = $('#mediaFormatSelect');
+        const opts = [
+          `<option value="video:">Best Pre-Muxed Video (MP4)</option>`,
+          `<option value="audio:">Best Audio (M4A / WEBM)</option>`
+        ];
+        for (const f of fmts) {
+          const sz = f.filesize > 0 ? ` · ${bytes(f.filesize)}` : '';
+          opts.push(`<option value="${esc(f.kind)}:${esc(f.formatId)}">${esc(f.label)}${sz}</option>`);
+        }
+        sel.innerHTML = opts.join('');
+        $('#mediaMetaCard').hidden = false;
+      } catch (err) {
+        errEl.textContent = String(err);
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Probe';
+      }
+    };
+  }
+  if ($('#btnCancelMediaDownload')) {
+    $('#btnCancelMediaDownload').onclick = () => {
+      mediaDlToken = 0;
+      $('#btnCancelMediaDownload').hidden = true;
+      $('#btnStartMediaDownload').disabled = false;
+      $('#mediaDlProgWrap').hidden = true;
+      $('#mediaDlProgBar').classList.remove('indeterminate');
+      $('#mediaDlProgBar').style.width = '0%';
+      $('#mediaDownloadPct').textContent = '0%';
+      $('#mediaDlStatusBadge').textContent = 'Cancelled';
+      $('#mediaDlTelemetry').textContent = '';
+    };
+  }
+  if ($('#btnStartMediaDownload')) {
+    $('#btnStartMediaDownload').onclick = async () => {
+      const rawUrl = ($('#mediaUrlInput').value || '').trim();
+      const errEl = $('#mediaDlError'), btn = $('#btnStartMediaDownload'), cancelBtn = $('#btnCancelMediaDownload');
+      errEl.hidden = true;
+      const sel = $('#mediaFormatSelect');
+      const val = (sel.value || 'video:').split(':');
+      const kind = val[0] || 'video';
+      const formatId = val.slice(1).join(':');
+      const formatLabel = sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : '';
+      const tok = ++mediaDlToken;
+      btn.disabled = true;
+      if (cancelBtn) cancelBtn.hidden = false;
+      $('#mediaDlProgWrap').hidden = false;
+      $('#mediaDlProgBar').classList.add('indeterminate');
+      $('#mediaDlProgBar').style.width = '0%';
+      $('#mediaDownloadPct').textContent = '0%';
+      $('#mediaDlStatusBadge').textContent = 'Starting…';
+      $('#mediaDlTelemetry').textContent = '';
+      try {
+        const outPath = await Backend.StartMediaDownload({
+          url: rawUrl,
+          formatId,
+          kind,
+          title: lastProbedMedia ? lastProbedMedia.title : '',
+          thumbnail: lastProbedMedia ? lastProbedMedia.thumbnail : '',
+          formatLabel,
+          durationText: lastProbedMedia ? lastProbedMedia.durationText : ''
+        });
+        if (tok !== mediaDlToken) return;
+        $('#mediaDlProgBar').classList.remove('indeterminate');
+        $('#mediaDlProgBar').style.width = '100%';
+        $('#mediaDownloadPct').textContent = '100%';
+        $('#mediaDlStatusBadge').textContent = 'Completed';
+        toast('Video download complete', outPath || 'Saved to your download folder.');
+        refreshMediaHistory();
+      } catch (err) {
+        if (tok !== mediaDlToken) return;
+        errEl.textContent = String(err);
+        errEl.hidden = false;
+      } finally {
+        if (tok === mediaDlToken) {
+          mediaDlToken = 0;
+          btn.disabled = false;
+          if (cancelBtn) cancelBtn.hidden = true;
+        }
+      }
+    };
+  }
+  if ($('#mediaHistoryList')) {
+    $('#mediaHistoryList').onclick = async e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      try {
+        if (btn.dataset.mhOpen) await Backend.OpenMediaHistoryFile(btn.dataset.mhOpen);
+        else if (btn.dataset.mhPlay) await Backend.PlayMediaHistoryFile(btn.dataset.mhPlay);
+        else if (btn.dataset.mhDel) {
+          await Backend.DeleteMediaHistoryItem(btn.dataset.mhDel, false);
+          await refreshMediaHistory();
+        }
+      } catch (err) {
+        toast('Action failed', String(err));
+      }
+    };
+  }
+  if ($('#btnClearMediaHistory')) {
+    $('#btnClearMediaHistory').onclick = async () => {
+      await run(Backend.ClearMediaHistory());
+      await refreshMediaHistory();
+    };
+  }
   Backend.on('clipboard:link', ({ url }) => {
     if (settings.clipboard) toast('Clipboard Link Detected', url, [['Dismiss'], ['Download', () => openNew(url), 'primary']], 9000);
   });

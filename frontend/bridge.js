@@ -5,7 +5,7 @@
   const METHODS = [
     'GetDownloads', 'GetSettings', 'GetDefaultSettings', 'SaveSettings', 'GetBoostSpeed', 'SetBoostSpeed', 'GetSystemAccentColor', 'GetExtensionStatus',
     'InspectSource', 'AddDownloads', 'PauseDownload', 'ResumeDownload', 'PauseAll', 'ResumeAll',
-    'RetryDownload', 'RefreshLink', 'RefreshTaskURL', 'RemoveDownload', 'RemoveDownloads', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
+    'RetryDownload', 'RefreshLink', 'RefreshTaskURL', 'ReLinkDownload', 'RemoveDownload', 'RemoveDownloads', 'PrioritizeDownload', 'OpenFolder', 'OpenDownloadFolder', 'OpenDownloadedFile', 'SelectFolder',
     'VerifyChecksum', 'CancelShutdown', 'SetOneTimeShutdown', 'GetOneTimeShutdown',
     'OpenLogFile', 'OpenExternalURL', 'OpenExtensionFolder', 'GetExtensionZipBase64',
     'MinimizeToTray', 'QuitApp', 'GetAppVersion', 'CheckForUpdates', 'DownloadAndInstallUpdate', 'DownloadAndInstallBundledUpdate',
@@ -13,7 +13,9 @@
     'RegisterMagnetHandler', 'UnregisterMagnetHandler', 'IsMagnetHandlerRegistered', 'ConsumePendingLaunch',
     'SetCompanionEnabled', 'SetCompanionPinRequired', 'GetCompanionStatus', 'RotateCompanionPIN', 'GetCompanionQRSVG',
     'PickAndShareCompanionFile', 'ShareCompanionFile', 'ListCompanionSharedFiles', 'RemoveCompanionSharedFile',
-    'ListCompanionUploads', 'OpenCompanionUpload', 'OpenCompanionUploadFolder', 'DeleteCompanionUpload'
+    'ListCompanionUploads', 'OpenCompanionUpload', 'OpenCompanionUploadFolder', 'DeleteCompanionUpload',
+    'GetMediaToolStatus', 'InstallYtdlp', 'UpdateYtdlp', 'ProbeMediaURL', 'StartMediaDownload',
+    'ListMediaHistory', 'OpenMediaHistoryFile', 'PlayMediaHistoryFile', 'DeleteMediaHistoryItem', 'ClearMediaHistory'
   ];
   const wails = window.go && ((window.go.app && window.go.app.App) || (window.go.main && window.go.main.App));
   const mock = window.MockBackend;

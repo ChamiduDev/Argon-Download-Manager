@@ -30,7 +30,8 @@ func (s *Store) ListDownloads() ([]types.Download, error) {
 	rows, err := s.db.Query(`
 		SELECT id, priority, segment_count, name, url, mirror_urls, type, category, size, downloaded, uploaded, status, error,
 		       save_path, temp_path, info_hash, sequential, headers_raw, cookies, etag, last_modified,
-		       selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop
+		       selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop,
+		       verify_sha256, expected_sha256, auto_extract, post_command, post_action_status
 		FROM downloads
 		ORDER BY priority ASC, added_at DESC`)
 	if err != nil {
@@ -42,7 +43,7 @@ func (s *Store) ListDownloads() ([]types.Download, error) {
 	byID := make(map[string]int)
 	for rows.Next() {
 		var d types.Download
-		var seqInt int
+		var seqInt, verifyInt, extractInt int
 		var selFilesRaw string
 		var mirrorsRaw string
 		err := rows.Scan(
@@ -50,11 +51,14 @@ func (s *Store) ListDownloads() ([]types.Download, error) {
 			&d.Status, &d.Error, &d.SavePath, &d.TempPath, &d.InfoHash, &seqInt, &d.HeadersRaw, &d.Cookies,
 			&d.ETag, &d.LastModified, &selFilesRaw, &d.TorrentName, &d.TorrentData,
 			&d.AddedAt, &d.ScheduleMode, &d.ScheduleAt, &d.ScheduleStop,
+			&verifyInt, &d.ExpectedSHA256, &extractInt, &d.PostCommand, &d.PostActionStatus,
 		)
 		if err != nil {
 			return nil, err
 		}
 		d.Sequential = seqInt != 0
+		d.VerifySHA256 = verifyInt != 0
+		d.AutoExtract = extractInt != 0
 		if selFilesRaw != "" {
 			_ = json.Unmarshal([]byte(selFilesRaw), &d.SelectedFiles)
 		}
@@ -123,19 +127,27 @@ func (s *Store) InsertDownload(d *types.Download) error {
 	if len(d.MirrorURLs) == 0 {
 		mirrorsRaw = []byte("[]")
 	}
-	seqInt := 0
+	seqInt, verifyInt, extractInt := 0, 0, 0
 	if d.Sequential {
 		seqInt = 1
+	}
+	if d.VerifySHA256 {
+		verifyInt = 1
+	}
+	if d.AutoExtract {
+		extractInt = 1
 	}
 	_, err = tx.Exec(`
 		INSERT INTO downloads (
 			id, priority, segment_count, name, url, mirror_urls, type, category, size, downloaded, uploaded, status, error,
 			save_path, temp_path, info_hash, sequential, headers_raw, cookies, etag, last_modified,
-			selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			selected_files, torrent_name, torrent_data, added_at, schedule_mode, schedule_at, schedule_stop,
+			verify_sha256, expected_sha256, auto_extract, post_command, post_action_status
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.Priority, d.SegmentCount, d.Name, d.URL, string(mirrorsRaw), d.Type, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
 		d.SavePath, d.TempPath, d.InfoHash, seqInt, d.HeadersRaw, d.Cookies, d.ETag, d.LastModified,
 		string(selRaw), d.TorrentName, d.TorrentData, d.AddedAt, d.ScheduleMode, d.ScheduleAt, d.ScheduleStop,
+		verifyInt, d.ExpectedSHA256, extractInt, d.PostCommand, d.PostActionStatus,
 	)
 	if err != nil {
 		return fmt.Errorf("insert download: %w", err)
@@ -152,15 +164,24 @@ func (s *Store) UpdateDownloadMeta(d *types.Download) error {
 	if len(d.MirrorURLs) == 0 {
 		mirrorsRaw = []byte("[]")
 	}
+	verifyInt, extractInt := 0, 0
+	if d.VerifySHA256 {
+		verifyInt = 1
+	}
+	if d.AutoExtract {
+		extractInt = 1
+	}
 	_, err := s.db.Exec(`
 		UPDATE downloads
 		SET url = ?, mirror_urls = ?, name = ?, category = ?, size = ?, downloaded = ?, uploaded = ?, status = ?, error = ?,
 		    save_path = ?, temp_path = ?, info_hash = ?, etag = ?, last_modified = ?,
-		    schedule_mode = ?, schedule_at = ?, schedule_stop = ?
+		    schedule_mode = ?, schedule_at = ?, schedule_stop = ?,
+		    verify_sha256 = ?, expected_sha256 = ?, auto_extract = ?, post_command = ?, post_action_status = ?
 		WHERE id = ?`,
 		d.URL, string(mirrorsRaw), d.Name, d.Category, d.Size, d.Downloaded, d.Uploaded, d.Status, d.Error,
 		d.SavePath, d.TempPath, d.InfoHash, d.ETag, d.LastModified,
-		d.ScheduleMode, d.ScheduleAt, d.ScheduleStop, d.ID,
+		d.ScheduleMode, d.ScheduleAt, d.ScheduleStop,
+		verifyInt, d.ExpectedSHA256, extractInt, d.PostCommand, d.PostActionStatus, d.ID,
 	)
 	return err
 }

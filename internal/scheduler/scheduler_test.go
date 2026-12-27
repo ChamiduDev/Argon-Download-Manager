@@ -3,38 +3,66 @@ package scheduler
 import (
 	"testing"
 	"time"
+
+	"flashget-go/internal/types"
 )
 
-func TestInTimeWindow(t *testing.T) {
-	at := func(h, m int) time.Time {
-		return time.Date(2026, 12, 17, h, m, 0, 0, time.Local)
+func TestMatchBandwidthRule(t *testing.T) {
+	// Monday 2026-12-21 14:30
+	monAfternoon := time.Date(2026, 12, 21, 14, 30, 0, 0, time.Local)
+	// Sunday 2026-12-20 23:30
+	sunNight := time.Date(2026, 12, 20, 23, 30, 0, 0, time.Local)
+
+	rules := []types.BandwidthRule{
+		{
+			ID:        "r-disabled",
+			Enabled:   false,
+			StartTime: "00:00",
+			EndTime:   "23:59",
+			CapBps:    1024,
+			Priority:  99,
+		},
+		{
+			ID:        "r-workday",
+			Enabled:   true,
+			Days:      []int{int(time.Monday), int(time.Tuesday)},
+			StartTime: "09:00",
+			EndTime:   "17:00",
+			CapBps:    512 * 1024,
+			Priority:  5,
+		},
+		{
+			ID:        "r-highprio",
+			Enabled:   true,
+			Days:      []int{int(time.Monday)},
+			StartTime: "14:00",
+			EndTime:   "15:00",
+			CapBps:    128 * 1024,
+			Priority:  10,
+		},
+		{
+			ID:        "r-overnight",
+			Enabled:   true,
+			StartTime: "22:00",
+			EndTime:   "06:00",
+			CapBps:    0,
+			Priority:  3,
+		},
 	}
 
-	// Day window: 07:00 - 22:00
-	if !InTimeWindow(at(7, 0), "07:00", "22:00") {
-		t.Fatalf("expected 07:00 to be inside [07:00, 22:00)")
-	}
-	if !InTimeWindow(at(14, 30), "07:00", "22:00") {
-		t.Fatalf("expected 14:30 to be inside [07:00, 22:00)")
-	}
-	if InTimeWindow(at(22, 0), "07:00", "22:00") {
-		t.Fatalf("expected 22:00 to be outside [07:00, 22:00)")
-	}
-	if InTimeWindow(at(3, 0), "07:00", "22:00") {
-		t.Fatalf("expected 03:00 to be outside [07:00, 22:00)")
+	got, ok := MatchBandwidthRule(rules, monAfternoon)
+	if !ok || got.ID != "r-highprio" {
+		t.Fatalf("expected r-highprio on Monday 14:30, got ok=%v rule=%+v", ok, got)
 	}
 
-	// Night window crossing midnight: 22:00 - 07:00
-	if !InTimeWindow(at(22, 0), "22:00", "07:00") {
-		t.Fatalf("expected 22:00 to be inside [22:00, 07:00)")
+	gotNight, ok := MatchBandwidthRule(rules, sunNight)
+	if !ok || gotNight.ID != "r-overnight" {
+		t.Fatalf("expected r-overnight on Sunday 23:30, got ok=%v rule=%+v", ok, gotNight)
 	}
-	if !InTimeWindow(at(2, 15), "22:00", "07:00") {
-		t.Fatalf("expected 02:15 to be inside [22:00, 07:00)")
-	}
-	if InTimeWindow(at(7, 0), "22:00", "07:00") {
-		t.Fatalf("expected 07:00 to be outside [22:00, 07:00)")
-	}
-	if InTimeWindow(at(15, 0), "22:00", "07:00") {
-		t.Fatalf("expected 15:00 to be outside [22:00, 07:00)")
+
+	// Monday 18:00 matches none of the enabled rules
+	monEvening := time.Date(2026, 12, 21, 18, 0, 0, 0, time.Local)
+	if r, ok := MatchBandwidthRule(rules, monEvening); ok {
+		t.Fatalf("expected no rule match at Monday 18:00, got %+v", r)
 	}
 }

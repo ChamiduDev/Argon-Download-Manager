@@ -139,6 +139,85 @@
         </div>
       </div>
     </section>
+
+    <section id="videoPane" class="companion-pane" hidden>
+      <div class="main-head video-head">
+        <h1>Video Downloader</h1>
+        <span class="badge" id="ytdlpVersionBadge" hidden></span>
+        <div class="spacer"></div>
+        <button type="button" class="btn small" id="btnUpdateYtdlp" hidden><span data-icon="retry"></span>Check Update</button>
+      </div>
+
+      <div class="companion-card" id="videoSetupCard">
+        <div class="card-head">
+          <b>yt-dlp Sidecar Required</b>
+        </div>
+        <p class="muted">Video Downloader uses the official <code>yt-dlp</code> binary to probe and download pre-muxed video and audio streams. It is installed on demand so the Argon installer stays lightweight.</p>
+        <div class="inline">
+          <button type="button" class="btn primary" id="btnInstallYtdlp"><span data-icon="down"></span>Install yt-dlp</button>
+        </div>
+        <div id="mediaToolsProgWrap" hidden>
+          <div class="bar"><i id="mediaToolsProgBar"></i></div>
+          <small class="num muted" id="mediaToolsProgText">0%</small>
+        </div>
+        <p class="error" id="mediaToolsError" hidden></p>
+      </div>
+
+      <div class="companion-card" id="videoDownloaderCard" hidden>
+        <div class="video-url-row">
+          <div class="video-search-wrap">
+            <span class="video-search-ico" data-icon="search"></span>
+            <input id="mediaUrlInput" type="url" placeholder="Paste video or audio URL (YouTube, Vimeo, direct media)…" autocomplete="off">
+            <button type="button" class="video-clear-btn" id="btnClearMediaUrl" aria-label="Clear URL" hidden>&times;</button>
+          </div>
+          <button type="button" class="btn primary video-probe-btn" id="btnProbeMedia">Probe</button>
+        </div>
+
+        <div id="mediaMetaCard" class="video-meta" hidden>
+          <div class="video-preview-card">
+            <div class="video-thumb-wrap" id="mediaThumbWrap" hidden>
+              <img id="mediaThumb" alt="">
+              <span class="video-dur-badge num" id="mediaDuration"></span>
+            </div>
+            <div class="video-preview-info">
+              <b id="mediaTitle"></b>
+              <small class="muted" id="mediaFormatSummary"></small>
+            </div>
+          </div>
+          <label class="field">Format / Quality
+            <select id="mediaFormatSelect"></select>
+          </label>
+          <div class="inline">
+            <button type="button" class="btn primary" id="btnStartMediaDownload"><span data-icon="down"></span>Download Video</button>
+            <button type="button" class="btn" id="btnCancelMediaDownload" hidden>Cancel</button>
+          </div>
+        </div>
+
+        <div id="mediaDlProgWrap" class="video-prog" hidden>
+          <div class="video-prog-head">
+            <div class="inline">
+              <span class="badge" id="mediaDlStatusBadge">Downloading</span>
+              <span class="num video-pct" id="mediaDownloadPct">0%</span>
+            </div>
+            <small class="num muted" id="mediaDlTelemetry"></small>
+          </div>
+          <div class="bar"><i id="mediaDlProgBar"></i></div>
+        </div>
+        <p class="error" id="mediaDlError" hidden></p>
+      </div>
+
+      <div class="companion-card" id="videoHistoryCard" hidden>
+        <div class="card-head">
+          <div class="inline">
+            <b>Download History</b>
+            <span class="badge num" id="mediaHistoryCount">0</span>
+          </div>
+          <button type="button" class="btn small" id="btnClearMediaHistory">Clear All</button>
+        </div>
+        <div id="mediaHistoryList" class="media-history-list"></div>
+        <small class="muted" id="mediaHistoryEmpty" hidden>No downloaded videos yet.</small>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -238,6 +317,7 @@
         <button type="button" data-tab="downloads">Downloads</button>
         <button type="button" data-tab="bandwidth">Bandwidth &amp; Queue</button>
         <button type="button" data-tab="torrents">Torrents</button>
+        <button type="button" data-tab="notifications">Notifications</button>
         <button type="button" data-tab="system">Browser &amp; System</button>
         <button type="button" data-tab="about">About</button>
       </nav>
@@ -303,6 +383,12 @@
           <label class="field">Seed ratio<input type="number" name="seedRatio" min="0" max="100" step="0.1"></label>
           <label class="switch"><span>Enable DHT</span><input type="checkbox" name="dht"><i></i></label>
           <label class="switch"><span>Enable Peer Exchange (PEX)</span><input type="checkbox" name="pex"><i></i></label>
+        </section>
+        <section data-pane="notifications" hidden>
+          <label class="switch"><span>Enable native notifications <small>Master switch for desktop toast alerts</small></span><input type="checkbox" name="notificationsEnabled"><i></i></label>
+          <label class="switch"><span>Notify on download complete <small>Alert when a file finishes downloading</small></span><input type="checkbox" name="notifyOnComplete"><i></i></label>
+          <label class="switch"><span>Notify on download failed <small>Alert when a transfer stops with an error</small></span><input type="checkbox" name="notifyOnFailed"><i></i></label>
+          <label class="switch"><span>Include action buttons <small>Show Open Folder / Retry buttons on notifications</small></span><input type="checkbox" name="notifyActionsEnabled"><i></i></label>
         </section>
         <section data-pane="system" hidden>
           <label class="field">Browser extension port<input type="number" name="extPort" min="1024" max="65535"></label>
@@ -397,6 +483,9 @@
       <p class="muted">Paste a fresh URL. Existing partial data is preserved after verifying file size and resume support.</p>
       <label class="field">New URL
         <input id="inRefreshLinkURL" type="text" placeholder="https://…">
+      </label>
+      <label class="field">Headers / Referer (optional)
+        <textarea id="inRefreshLinkHeaders" rows="2" placeholder="Referer: https://example.com/&#10;User-Agent: Mozilla/5.0"></textarea>
       </label>
       <p class="error" id="refreshLinkError" hidden></p>
     </div>

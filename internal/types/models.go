@@ -69,9 +69,14 @@ type Download struct {
 	Sequential   bool      `json:"sequential"`
 	AddedAt      int64     `json:"addedAt"`
 	ScheduleMode string    `json:"scheduleMode"`
-	ScheduleAt   int64     `json:"scheduleAt"`
-	ScheduleStop int64     `json:"scheduleStop"`
-	Segments     []Segment `json:"segments"`
+	ScheduleAt       int64     `json:"scheduleAt"`
+	ScheduleStop     int64     `json:"scheduleStop"`
+	VerifySHA256     bool      `json:"verifySha256,omitempty"`
+	ExpectedSHA256   string    `json:"expectedSha256,omitempty"`
+	AutoExtract      bool      `json:"autoExtract,omitempty"`
+	PostCommand      string    `json:"postCommand,omitempty"`
+	PostActionStatus string    `json:"postActionStatus,omitempty"`
+	Segments         []Segment `json:"segments"`
 	Packets      []Packet  `json:"packets"`
 
 	// Internal persistence / resume metadata (excluded from JSON sent to UI).
@@ -102,9 +107,13 @@ type Request struct {
 	TorrentData   string `json:"torrentData"`
 	OnDuplicate   string `json:"onDuplicate"`
 	ScheduleMode  string `json:"scheduleMode"`
-	ScheduleAt    int64  `json:"scheduleAt"`
-	ScheduleStop  int64  `json:"scheduleStop"`
-	Force         bool   `json:"force"`
+	ScheduleAt     int64  `json:"scheduleAt"`
+	ScheduleStop   int64  `json:"scheduleStop"`
+	VerifySHA256   bool   `json:"verifySha256,omitempty"`
+	ExpectedSHA256 string `json:"expectedSha256,omitempty"`
+	AutoExtract    bool   `json:"autoExtract,omitempty"`
+	PostCommand    string `json:"postCommand,omitempty"`
+	Force          bool   `json:"force"`
 }
 
 type DuplicateConflict struct {
@@ -137,6 +146,18 @@ type InspectFile struct {
 type InspectResult struct {
 	Name  string        `json:"name"`
 	Files []InspectFile `json:"files"`
+}
+
+type MediaHistoryItem struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	URL           string `json:"url"`
+	Thumbnail     string `json:"thumbnail"`
+	FormatLabel   string `json:"formatLabel"`
+	FilePath      string `json:"filePath"`
+	FileSizeBytes int64  `json:"fileSizeBytes"`
+	DurationText  string `json:"durationText"`
+	CompletedAt   int64  `json:"completedAt"`
 }
 
 type ExtensionStatus struct {
@@ -186,9 +207,28 @@ type Settings struct {
 	AutoThrottle          bool    `json:"autoThrottle"`
 	ThrottleLimitKBps     int     `json:"throttleLimitKBps"`
 	DataCapGB             float64 `json:"dataCapGB"`
-	CompanionEnabled      bool    `json:"companionEnabled"`
-	CompanionPort         int     `json:"companionPort"`
-	CompanionPinRequired  bool    `json:"companionPinRequired"`
+	CompanionEnabled      bool            `json:"companionEnabled"`
+	CompanionPort         int             `json:"companionPort"`
+	CompanionPinRequired  bool            `json:"companionPinRequired"`
+	BandwidthRules        []BandwidthRule `json:"bandwidthRules,omitempty"`
+	DefaultVerifySHA256   bool            `json:"defaultVerifySha256"`
+	DefaultAutoExtract    bool            `json:"defaultAutoExtract"`
+	DefaultPostCommand    string          `json:"defaultPostCommand"`
+	NotificationsEnabled  bool            `json:"notificationsEnabled"`
+	NotifyOnComplete      bool            `json:"notifyOnComplete"`
+	NotifyOnFailed        bool            `json:"notifyOnFailed"`
+	NotifyActionsEnabled  bool            `json:"notifyActionsEnabled"`
+}
+
+type BandwidthRule struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Enabled   bool   `json:"enabled"`
+	Days      []int  `json:"days,omitempty"` // 0=Sun..6=Sat; empty means every day
+	StartTime string `json:"startTime"`      // "HH:MM"
+	EndTime   string `json:"endTime"`        // "HH:MM"
+	CapBps    int64  `json:"capBps"`         // bytes/sec (0 = unlimited)
+	Priority  int    `json:"priority"`       // higher wins on overlap
 }
 
 type BandwidthDay struct {
@@ -260,6 +300,10 @@ func DefaultSettings() Settings {
 		CompanionEnabled:      false,
 		CompanionPort:         6890,
 		CompanionPinRequired:  false,
+		NotificationsEnabled:  true,
+		NotifyOnComplete:      true,
+		NotifyOnFailed:        true,
+		NotifyActionsEnabled:  true,
 	}
 }
 

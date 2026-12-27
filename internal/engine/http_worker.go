@@ -21,10 +21,17 @@ import (
 )
 
 type LinkExpiredError struct {
-	Code int
+	Code   int
+	Reason string
 }
 
 func (e *LinkExpiredError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.Code, e.Reason)
+	}
+	if e.Code == http.StatusForbidden {
+		return "HTTP 403: forbidden / hotlink blocked (try Re-Link with Referer/headers)"
+	}
 	return fmt.Sprintf("HTTP %d: link expired", e.Code)
 }
 
@@ -212,7 +219,9 @@ var httpClient = &http.Client{
 }
 
 func applyHeaders(req *http.Request, rawHeaders, cookies string) {
-	req.Header.Set("User-Agent", "Argon-Download-Manager/1.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	if hMap, err := system.ParseHeaders(rawHeaders); err == nil {
 		for k, v := range hMap {
 			if strings.EqualFold(k, "Cookie") && cookies == "" {
@@ -221,6 +230,9 @@ func applyHeaders(req *http.Request, rawHeaders, cookies string) {
 			}
 			req.Header.Set(k, v)
 		}
+	}
+	if req.Header.Get("Referer") == "" && req.URL != nil && req.URL.Scheme != "" && req.URL.Host != "" {
+		req.Header.Set("Referer", req.URL.Scheme+"://"+req.URL.Host+"/")
 	}
 	if cookies != "" {
 		req.Header.Set("Cookie", cookies)
@@ -336,7 +348,32 @@ func probeHTTP(ctx context.Context, rawURL, rawHeaders, cookies string) (HTTPPro
 	}
 	defer resp2.Body.Close()
 
-	if resp2.StatusCode == http.StatusUnauthorized || resp2.StatusCode == http.StatusForbidden || resp2.StatusCode == http.StatusGone {
+	if resp2.StatusCode == http.StatusForbidden {
+		// Some servers/CDNs block Range requests with 403 while allowing plain GET.
+		req3, err3 := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err3 == nil {
+			applyHeaders(req3, rawHeaders, cookies)
+			if resp3, err3 := httpClient.Do(req3); err3 == nil {
+				defer resp3.Body.Close()
+				if resp3.StatusCode >= 200 && resp3.StatusCode < 300 {
+					sz := resp3.ContentLength
+					if sz < 0 {
+						sz = 0
+					}
+					return HTTPProbe{
+						Size:            sz,
+						AcceptRanges:    false,
+						ETag:            resp3.Header.Get("ETag"),
+						LastModified:    resp3.Header.Get("Last-Modified"),
+						ContentType:     resp3.Header.Get("Content-Type"),
+						DispositionName: parseDispositionFilename(resp3.Header.Get("Content-Disposition")),
+					}, nil
+				}
+			}
+		}
+		return HTTPProbe{}, &LinkExpiredError{Code: resp2.StatusCode}
+	}
+	if resp2.StatusCode == http.StatusUnauthorized || resp2.StatusCode == http.StatusGone {
 		return HTTPProbe{}, &LinkExpiredError{Code: resp2.StatusCode}
 	}
 	if resp2.StatusCode >= 400 {
@@ -452,101 +489,114 @@ func runHTTPDownload(ctx context.Context, d *types.Download, segCount int, limit
 		}
 	}
 
-	var (
-		wg       sync.WaitGroup
-		errMu    sync.Mutex
-		firstErr error
-	)
-	setErr := func(e error) {
-		if e == nil || errors.Is(e, context.Canceled) {
-			return
-		}
-		errMu.Lock()
-		if firstErr == nil {
-			firstErr = e
-		}
-		errMu.Unlock()
-	}
-
-	segCtx, cancelSegs := context.WithCancel(ctx)
-	defer cancelSegs()
-
 	useRange := probe.AcceptRanges && probe.Size > 0
-	for i := range segs {
-		seg := segs[i]
-		segSize := int64(seg.Size)
-		segDone := int64(seg.Done)
-		if probe.Size > 0 && segDone >= segSize {
-			continue
+	runSegments := func(segList []types.Segment, allowRange bool) error {
+		var (
+			wg       sync.WaitGroup
+			errMu    sync.Mutex
+			segErr   error
+		)
+		setErr := func(e error) {
+			if e == nil || errors.Is(e, context.Canceled) {
+				return
+			}
+			errMu.Lock()
+			if segErr == nil {
+				segErr = e
+			}
+			errMu.Unlock()
 		}
-		wg.Add(1)
-		go func(idx int, offset, size, done int64) {
-			defer wg.Done()
-			maxAttempts := len(reconnectBackoffs)
-			if !useRange {
-				maxAttempts = 3 // initial + up to 2 full-restart retries when Range is unsupported
+
+		segCtx, cancelSegs := context.WithCancel(ctx)
+		defer cancelSegs()
+
+		for i := range segList {
+			seg := segList[i]
+			segSize := int64(seg.Size)
+			segDone := int64(seg.Done)
+			if probe.Size > 0 && segDone >= segSize {
+				continue
 			}
-			for attempt := 0; attempt < maxAttempts; attempt++ {
-				wait := reconnectBackoffs[attempt]
-				if wait > 0 {
-					select {
-					case <-segCtx.Done():
+			wg.Add(1)
+			go func(idx int, offset, size, done int64) {
+				defer wg.Done()
+				maxAttempts := len(reconnectBackoffs)
+				if !allowRange {
+					maxAttempts = 3 // initial + up to 2 full-restart retries when Range is unsupported
+				}
+				for attempt := 0; attempt < maxAttempts; attempt++ {
+					wait := reconnectBackoffs[attempt]
+					if wait > 0 {
+						select {
+						case <-segCtx.Done():
+							return
+						case <-time.After(wait):
+						}
+					}
+					srcURL, isPrimary := mirrors.current()
+					written, err := downloadSegmentAttempt(segCtx, srcURL, isPrimary, d, f, idx, offset, size, done, allowRange, limiter, hooks.OnProgress)
+					if allowRange {
+						done += written
+					} else if err != nil {
+						// Full restart when server doesn't support Range.
+						done = 0
+					}
+					if err == nil {
+						mirrors.recordSuccess()
 						return
-					case <-time.After(wait):
 					}
-				}
-				srcURL, isPrimary := mirrors.current()
-				written, err := downloadSegmentAttempt(segCtx, srcURL, isPrimary, d, f, idx, offset, size, done, useRange, limiter, hooks.OnProgress)
-				if useRange {
-					done += written
-				} else if err != nil {
-					// Full restart when server doesn't support Range.
-					done = 0
-				}
-				if err == nil {
-					mirrors.recordSuccess()
-					return
-				}
-				if errors.Is(err, context.Canceled) {
-					return
-				}
-				var expErr *LinkExpiredError
-				if errors.As(err, &expErr) {
-					setErr(err)
-					cancelSegs()
-					return
-				}
-				if !isTransientDisconnect(err) {
-					setErr(err)
-					cancelSegs()
-					return
-				}
-				threshold := 2
-				if errors.Is(err, errSegmentStalled) {
-					threshold = 1
-				}
-				if _, switched := mirrors.recordFailureAndMaybeSwitch(segCtx, useRange, threshold); switched {
+					if errors.Is(err, context.Canceled) {
+						return
+					}
+					var expErr *LinkExpiredError
+					if errors.As(err, &expErr) {
+						setErr(err)
+						cancelSegs()
+						return
+					}
+					if !isTransientDisconnect(err) {
+						setErr(err)
+						cancelSegs()
+						return
+					}
+					threshold := 2
+					if errors.Is(err, errSegmentStalled) {
+						threshold = 1
+					}
+					if _, switched := mirrors.recordFailureAndMaybeSwitch(segCtx, allowRange, threshold); switched {
+						if hooks.OnReconnect != nil {
+							hooks.OnReconnect(attempt+1, "Switched to mirror")
+						}
+						if attempt > 0 {
+							attempt-- // give the new mirror fresh retry budget
+						}
+						continue
+					}
+					if attempt == maxAttempts-1 {
+						setErr(&TransientPauseError{Reason: fmt.Sprintf("Disconnected (%v)", err)})
+						cancelSegs()
+						return
+					}
 					if hooks.OnReconnect != nil {
-						hooks.OnReconnect(attempt+1, "Switched to mirror")
+						hooks.OnReconnect(attempt+1, err.Error())
 					}
-					if attempt > 0 {
-						attempt-- // give the new mirror fresh retry budget
-					}
-					continue
 				}
-				if attempt == maxAttempts-1 {
-					setErr(&TransientPauseError{Reason: fmt.Sprintf("Disconnected (%v)", err)})
-					cancelSegs()
-					return
-				}
-				if hooks.OnReconnect != nil {
-					hooks.OnReconnect(attempt+1, err.Error())
-				}
-			}
-		}(i, seg.Offset, segSize, segDone)
+			}(i, seg.Offset, segSize, segDone)
+		}
+		wg.Wait()
+		return segErr
 	}
 
-	wg.Wait()
+	firstErr := runSegments(segs, useRange)
+	var expErr *LinkExpiredError
+	if useRange && errors.As(firstErr, &expErr) && expErr.Code == http.StatusForbidden {
+		// Parallel Range requests were blocked with 403; fall back to single-connection GET.
+		singleSegs, singlePkts := BuildSegmentsAndPackets(1, probe.Size)
+		if hooks.OnMeta != nil {
+			hooks.OnMeta(probe.Size, probe.ETag, probe.LastModified, resolvedName, singleSegs, singlePkts)
+		}
+		firstErr = runSegments(singleSegs, false)
+	}
 	_ = f.Sync()
 	_ = f.Close()
 
