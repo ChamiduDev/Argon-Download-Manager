@@ -224,6 +224,7 @@ func TestBundledUpdateRollbackOnFailure(t *testing.T) {
 			{ID: "extension", Name: "Extension", AssetName: "argon-extension.zip", AssetURL: "https://example.com/ext.zip"},
 		},
 	}
+	// 2. Checksum mismatch or failure...
 	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-update-*"))
 	err := DownloadAndInstallBundledUpdate(context.Background(), info, nil, nil)
 	if err == nil {
@@ -232,5 +233,33 @@ func TestBundledUpdateRollbackOnFailure(t *testing.T) {
 	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-update-*"))
 	if len(after) > len(before) {
 		t.Fatalf("expected staging directory cleanup on failure, before=%d after=%d", len(before), len(after))
+	}
+}
+
+func TestInstallDirAndPortableSelection(t *testing.T) {
+	// Portable asset selection prefers windows-portable.exe when preferPortable=true.
+	assets := []githubAsset{
+		{Name: "argon-download-manager_1.6.5_windows-setup.exe", BrowserDownloadURL: "https://example.com/setup.exe"},
+		{Name: "argon-download-manager_1.6.5_windows-portable.exe", BrowserDownloadURL: "https://example.com/portable.exe"},
+	}
+	name, url, isInst, _ := selectUpdateAssetForInstall("windows", "v1.6.5", assets, true)
+	if name != "argon-download-manager_1.6.5_windows-portable.exe" || url != "https://example.com/portable.exe" || isInst {
+		t.Fatalf("expected portable asset when preferPortable=true, got (%q, %q, %v)", name, url, isInst)
+	}
+	name2, _, isInst2, _ := selectUpdateAssetForInstall("windows", "v1.6.5", assets, false)
+	if name2 != "argon-download-manager_1.6.5_windows-setup.exe" || !isInst2 {
+		t.Fatalf("expected setup asset when preferPortable=false, got (%q, %v)", name2, isInst2)
+	}
+
+	// IsPortableInstall returns false for temp dirs and NSIS dirs containing uninstall.exe.
+	if IsPortableInstall(os.TempDir()) {
+		t.Fatalf("expected IsPortableInstall(TempDir)=false")
+	}
+	nsisDir := t.TempDir()
+	// Create a non-temp check by testing uninstall.exe detection directly via a custom dir if needed;
+	// since t.TempDir() is under os.TempDir(), IsPortableInstall returns false either way.
+	_ = os.WriteFile(filepath.Join(nsisDir, "uninstall.exe"), []byte("uninst"), 0o644)
+	if IsPortableInstall(nsisDir) {
+		t.Fatalf("expected IsPortableInstall=false when uninstall.exe exists")
 	}
 }

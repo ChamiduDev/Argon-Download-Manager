@@ -23,62 +23,88 @@ const (
 type ToolStatus struct {
 	YtdlpInstalled bool   `json:"ytdlpInstalled"`
 	YtdlpVersion   string `json:"ytdlpVersion"`
+	YtdlpPath      string `json:"ytdlpPath"`
 	ToolsDir       string `json:"toolsDir"`
+}
+
+func normalizeToolsDir(toolsDir string) string {
+	dir := strings.TrimSpace(toolsDir)
+	if dir == "" {
+		dir = DefaultToolsDir()
+	}
+	dir = filepath.Clean(dir)
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
 }
 
 // DefaultToolsDir returns the user-writable directory for optional media sidecar binaries.
 func DefaultToolsDir() string {
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
-		return filepath.Join(".", "tools")
+		return normalizeToolsDir(filepath.Join(".", "tools"))
 	}
-	return filepath.Join(cfgDir, "ArgonDownloadManager", "tools")
+	return filepath.Clean(filepath.Join(cfgDir, "ArgonDownloadManager", "tools"))
 }
 
-// ResolveYtdlpPath returns the path to yt-dlp, preferring toolsDir before system PATH.
+// ResolveYtdlpPath returns the normalized path to yt-dlp, preferring toolsDir before system PATH.
 func ResolveYtdlpPath(toolsDir string) string {
-	if strings.TrimSpace(toolsDir) != "" {
-		cand := filepath.Join(toolsDir, ytdlpBinaryName())
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-			return cand
-		}
+	dir := normalizeToolsDir(toolsDir)
+	cand := filepath.Join(dir, ytdlpBinaryName())
+	if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+		return cand
 	}
 	if p, err := exec.LookPath(ytdlpBinaryName()); err == nil {
-		return p
+		if abs, aErr := filepath.Abs(filepath.Clean(p)); aErr == nil {
+			return abs
+		}
+		return filepath.Clean(p)
 	}
 	if p, err := exec.LookPath("yt-dlp"); err == nil {
-		return p
+		if abs, aErr := filepath.Abs(filepath.Clean(p)); aErr == nil {
+			return abs
+		}
+		return filepath.Clean(p)
 	}
 	return ""
 }
 
 // GetMediaToolStatus checks whether yt-dlp is available in toolsDir or PATH and reads its version.
 func GetMediaToolStatus(ctx context.Context, toolsDir string) ToolStatus {
-	if strings.TrimSpace(toolsDir) == "" {
-		toolsDir = DefaultToolsDir()
-	}
-	st := ToolStatus{ToolsDir: toolsDir}
-	binPath := ResolveYtdlpPath(toolsDir)
+	dir := normalizeToolsDir(toolsDir)
+	st := ToolStatus{ToolsDir: dir}
+	binPath := ResolveYtdlpPath(dir)
 	if binPath == "" {
 		return st
 	}
 	st.YtdlpInstalled = true
+	st.YtdlpPath = binPath
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	vCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(vCtx, binPath, "--version")
-	configureHiddenCmd(cmd)
-	if out, err := cmd.Output(); err == nil {
-		st.YtdlpVersion = strings.TrimSpace(string(out))
+	if ver, err := probeYtdlpVersion(ctx, binPath); err == nil {
+		st.YtdlpVersion = ver
 	}
 	return st
 }
 
+func probeYtdlpVersion(ctx context.Context, binPath string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(vCtx, binPath, "--version")
+	configureHiddenCmd(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // InstallYtdlp downloads the official yt-dlp release binary into toolsDir,
-// verifies SHA2-256SUMS, and cleans up temporary staging files on failure.
+// verifies SHA2-256SUMS, verifies the installed binary executes, and cleans up
+// temporary staging files on failure.
 func InstallYtdlp(ctx context.Context, toolsDir string, onProgress func(stage string, downloaded, total int64)) error {
 	asset := ytdlpReleaseAssetName()
 	return installYtdlpFromURLs(
@@ -87,6 +113,7 @@ func InstallYtdlp(ctx context.Context, toolsDir string, onProgress func(stage st
 		ytdlpLatestBaseURL+asset,
 		ytdlpLatestBaseURL+"SHA2-256SUMS",
 		asset,
+		true,
 		onProgress,
 	)
 }
@@ -94,11 +121,10 @@ func InstallYtdlp(ctx context.Context, toolsDir string, onProgress func(stage st
 func installYtdlpFromURLs(
 	ctx context.Context,
 	toolsDir, binURL, sumsURL, assetName string,
+	verifyExec bool,
 	onProgress func(stage string, downloaded, total int64),
 ) error {
-	if strings.TrimSpace(toolsDir) == "" {
-		toolsDir = DefaultToolsDir()
-	}
+	toolsDir = normalizeToolsDir(toolsDir)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -144,6 +170,17 @@ func installYtdlpFromURLs(
 	}
 	if err := os.Chmod(destPath, 0o755); err != nil {
 		return fmt.Errorf("set final permissions: %w", err)
+	}
+	if _, err := os.Stat(destPath); err != nil {
+		return fmt.Errorf("yt-dlp binary missing after install at %s: %w", destPath, err)
+	}
+	if verifyExec {
+		if onProgress != nil {
+			onProgress("Verifying yt-dlp…", 1, 1)
+		}
+		if _, err := probeYtdlpVersion(ctx, destPath); err != nil {
+			return fmt.Errorf("yt-dlp was downloaded to %s but failed to execute (antivirus or permissions may be blocking it): %w", destPath, err)
+		}
 	}
 	if onProgress != nil {
 		onProgress("yt-dlp installed", 1, 1)

@@ -173,7 +173,8 @@ func CheckForUpdates(ctx context.Context, endpoint string) (UpdateInfo, error) {
 		return UpdateInfo{}, fmt.Errorf("decode release: %w", err)
 	}
 
-	bestName, bestURL, isInstaller, checksumURL := selectUpdateAsset(runtime.GOOS, rel.TagName, rel.Assets)
+	preferPortable := runtime.GOOS == "windows" && IsPortableInstall(ResolveInstallDir())
+	bestName, bestURL, isInstaller, checksumURL := selectUpdateAssetForInstall(runtime.GOOS, rel.TagName, rel.Assets, preferPortable)
 	var expectedSHA string
 	if bestURL != "" && checksumURL != "" {
 		expectedSHA = fetchExpectedSHA256(ctx, checksumURL, bestName)
@@ -234,6 +235,10 @@ func CheckForUpdates(ctx context.Context, endpoint string) (UpdateInfo, error) {
 }
 
 func selectUpdateAsset(goos, version string, assets []githubAsset) (bestName, bestURL string, isInstaller bool, checksumURL string) {
+	return selectUpdateAssetForInstall(goos, version, assets, false)
+}
+
+func selectUpdateAssetForInstall(goos, version string, assets []githubAsset, preferPortable bool) (bestName, bestURL string, isInstaller bool, checksumURL string) {
 	ver := strings.TrimPrefix(strings.TrimSpace(strings.ToLower(version)), "v")
 
 	wantChecksum := "win-sha256.txt"
@@ -251,12 +256,19 @@ func selectUpdateAsset(goos, version string, assets []githubAsset) (bestName, be
 	case "windows":
 		if ver != "" {
 			wantSetup := fmt.Sprintf("argon-download-manager_%s_windows-setup.exe", ver)
+			wantPortable := fmt.Sprintf("argon-download-manager_%s_windows-portable.exe", ver)
+			if preferPortable {
+				for _, a := range assets {
+					if strings.EqualFold(a.Name, wantPortable) {
+						return a.Name, a.BrowserDownloadURL, false, checksumURL
+					}
+				}
+			}
 			for _, a := range assets {
 				if strings.EqualFold(a.Name, wantSetup) {
 					return a.Name, a.BrowserDownloadURL, true, checksumURL
 				}
 			}
-			wantPortable := fmt.Sprintf("argon-download-manager_%s_windows-portable.exe", ver)
 			for _, a := range assets {
 				if strings.EqualFold(a.Name, wantPortable) {
 					return a.Name, a.BrowserDownloadURL, false, checksumURL
@@ -268,12 +280,16 @@ func selectUpdateAsset(goos, version string, assets []githubAsset) (bestName, be
 			if !strings.HasSuffix(lower, ".exe") {
 				continue
 			}
-			if strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup") {
+			if preferPortable && strings.Contains(lower, "portable") {
+				return a.Name, a.BrowserDownloadURL, false, checksumURL
+			}
+			if !preferPortable && (strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup")) {
 				return a.Name, a.BrowserDownloadURL, true, checksumURL
 			}
 			if bestURL == "" {
 				bestName = a.Name
 				bestURL = a.BrowserDownloadURL
+				isInstaller = strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup")
 			}
 		}
 	case "linux":
@@ -575,8 +591,62 @@ func applyExtensionZipUpdate(zipPath string) error {
 	return nil
 }
 
-func applyAppUpdate(tmpPath, baseName string, onQuit func()) error {
+func resolveCurrentExecutable() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+		exePath = resolved
+	}
+	return filepath.Clean(exePath), nil
+}
 
+// ResolveInstallDir returns the active installation directory from the running executable
+// (resolving symlinks), falling back to Windows uninstall registry metadata if needed.
+func ResolveInstallDir() string {
+	exePath, err := resolveCurrentExecutable()
+	if err == nil && exePath != "" {
+		dir := filepath.Clean(filepath.Dir(exePath))
+		tmp := filepath.Clean(os.TempDir())
+		if !isPathUnder(dir, tmp) {
+			return dir
+		}
+	}
+	if regDir := readInstallDirFromRegistry(); regDir != "" {
+		return regDir
+	}
+	if exePath != "" {
+		return filepath.Clean(filepath.Dir(exePath))
+	}
+	return ""
+}
+
+func isPathUnder(path, parent string) bool {
+	p := strings.ToLower(filepath.Clean(path))
+	par := strings.ToLower(filepath.Clean(parent))
+	return p == par || strings.HasPrefix(p, par+string(filepath.Separator))
+}
+
+// IsPortableInstall reports whether installDir appears to be a standalone/portable
+// directory rather than an NSIS-installed directory.
+func IsPortableInstall(installDir string) bool {
+	dir := filepath.Clean(strings.TrimSpace(installDir))
+	if dir == "" || dir == "." || isPathUnder(dir, os.TempDir()) {
+		return false
+	}
+	for _, name := range []string{"uninstall.exe", "uninst.exe"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return false
+		}
+	}
+	if regDir := readInstallDirFromRegistry(); regDir != "" && strings.EqualFold(filepath.Clean(regDir), dir) {
+		return false
+	}
+	return true
+}
+
+func applyAppUpdate(tmpPath, baseName string, onQuit func()) error {
 	lower := strings.ToLower(baseName)
 	if runtime.GOOS == "linux" {
 		if strings.HasSuffix(lower, ".deb") {
@@ -598,8 +668,9 @@ func applyAppUpdate(tmpPath, baseName string, onQuit func()) error {
 		return errors.New("automatic binary replacement is only supported on Windows and Linux")
 	}
 
+	installDir := ResolveInstallDir()
 	if strings.Contains(lower, "installer") || strings.Contains(lower, "setup") {
-		if err := launchInstaller(tmpPath); err != nil {
+		if err := launchInstaller(tmpPath, installDir); err != nil {
 			return fmt.Errorf("launch installer: %w", err)
 		}
 		if onQuit != nil {
@@ -608,8 +679,8 @@ func applyAppUpdate(tmpPath, baseName string, onQuit func()) error {
 		return nil
 	}
 
-	// Standalone/portable .exe: replace current executable via a short batch script after PID exits.
-	exePath, err := os.Executable()
+	// Standalone/portable .exe: replace current executable in place via a short batch script after PID exits.
+	exePath, err := resolveCurrentExecutable()
 	if err != nil {
 		return err
 	}

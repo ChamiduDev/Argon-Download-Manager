@@ -1300,7 +1300,7 @@ func (a *App) GetMediaToolStatus() media.ToolStatus {
 }
 
 func (a *App) InstallYtdlp() error {
-	return media.InstallYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
+	err := media.InstallYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "media:tools-progress", map[string]any{
 				"stage":      stage,
@@ -1309,10 +1309,14 @@ func (a *App) InstallYtdlp() error {
 			})
 		}
 	})
+	if err == nil && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "media:tools-updated", media.GetMediaToolStatus(a.ctx, ""))
+	}
+	return err
 }
 
 func (a *App) UpdateYtdlp() error {
-	return media.UpdateYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
+	err := media.UpdateYtdlp(a.ctx, "", func(stage string, downloaded, total int64) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "media:tools-progress", map[string]any{
 				"stage":      stage,
@@ -1321,6 +1325,10 @@ func (a *App) UpdateYtdlp() error {
 			})
 		}
 	})
+	if err == nil && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "media:tools-updated", media.GetMediaToolStatus(a.ctx, ""))
+	}
+	return err
 }
 
 func (a *App) ProbeMediaURL(rawURL string) (media.MediaProbeResult, error) {

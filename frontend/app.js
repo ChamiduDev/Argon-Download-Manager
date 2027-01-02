@@ -1622,24 +1622,33 @@
     } catch (_) {}
   }
 
+  function applyVideoToolStatus(st) {
+    if (!$('#videoPane')) return false;
+    const installed = Boolean(st && st.ytdlpInstalled);
+    $('#videoSetupCard').hidden = installed;
+    $('#videoDownloaderCard').hidden = !installed;
+    $('#videoHistoryCard').hidden = !installed;
+    $('#ytdlpVersionBadge').hidden = !installed || !st.ytdlpVersion;
+    $('#btnUpdateYtdlp').hidden = !installed;
+    if (installed && st.ytdlpVersion) {
+      $('#ytdlpVersionBadge').textContent = `yt-dlp ${st.ytdlpVersion}`;
+    }
+    if (installed) {
+      refreshMediaHistory();
+    }
+    return installed;
+  }
+
   async function refreshVideoToolStatus() {
-    if (Backend.isMock || !$('#videoPane')) return;
+    if (Backend.isMock || !$('#videoPane')) return false;
     try {
       const st = await Backend.GetMediaToolStatus();
-      const installed = Boolean(st && st.ytdlpInstalled);
-      $('#videoSetupCard').hidden = installed;
-      $('#videoDownloaderCard').hidden = !installed;
-      $('#videoHistoryCard').hidden = !installed;
-      $('#ytdlpVersionBadge').hidden = !installed || !st.ytdlpVersion;
-      $('#btnUpdateYtdlp').hidden = !installed;
-      if (installed && st.ytdlpVersion) {
-        $('#ytdlpVersionBadge').textContent = `yt-dlp ${st.ytdlpVersion}`;
-      }
-      if (installed) {
-        refreshMediaHistory();
-      }
-    } catch (_) {}
+      return applyVideoToolStatus(st);
+    } catch (_) {
+      return false;
+    }
   }
+  Backend.on('media:tools-updated', st => applyVideoToolStatus(st));
   Backend.on('media:history-updated', () => refreshMediaHistory());
   Backend.on('media:tools-progress', ({ stage, downloaded, total }) => {
     const wrap = $('#mediaToolsProgWrap'), bar = $('#mediaToolsProgBar'), txt = $('#mediaToolsProgText');
@@ -1700,7 +1709,12 @@
       $('#mediaToolsProgText').textContent = 'Preparing yt-dlp download…';
       try {
         await Backend.InstallYtdlp();
-        await refreshVideoToolStatus();
+        const ready = await refreshVideoToolStatus();
+        if (!ready) {
+          errEl.textContent = 'yt-dlp was downloaded but could not be detected or executed. Check antivirus or folder permissions and try again.';
+          errEl.hidden = false;
+          return;
+        }
         toast('yt-dlp installed', 'Video Downloader is ready.');
       } catch (err) {
         errEl.textContent = String(err);

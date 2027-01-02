@@ -55,12 +55,21 @@ func TestInstallYtdlpSuccessAndTempCleanupOnFailure(t *testing.T) {
 	defer srvOK.Close()
 
 	toolsDir := filepath.Join(t.TempDir(), "tools")
-	if err := installYtdlpFromURLs(context.Background(), toolsDir, srvOK.URL+"/"+asset, srvOK.URL+"/SHA2-256SUMS", asset, nil); err != nil {
+	if err := installYtdlpFromURLs(context.Background(), toolsDir, srvOK.URL+"/"+asset, srvOK.URL+"/SHA2-256SUMS", asset, false, nil); err != nil {
 		t.Fatalf("installYtdlpFromURLs failed: %v", err)
 	}
 	gotBytes, err := os.ReadFile(filepath.Join(toolsDir, ytdlpBinaryName()))
 	if err != nil || string(gotBytes) != string(payload) {
 		t.Fatalf("installed binary mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+
+	// Verify GetMediaToolStatus immediately detects the installed binary with normalized paths.
+	t.Setenv("PATH", "")
+	st := GetMediaToolStatus(context.Background(), toolsDir+string(filepath.Separator)+".."+string(filepath.Separator)+"tools")
+	wantDir, _ := filepath.Abs(filepath.Clean(toolsDir))
+	wantBin := filepath.Join(wantDir, ytdlpBinaryName())
+	if !st.YtdlpInstalled || st.ToolsDir != wantDir || st.YtdlpPath != wantBin {
+		t.Fatalf("install-then-detect mismatch: got %+v, want dir=%q bin=%q", st, wantDir, wantBin)
 	}
 
 	// 2. Checksum mismatch must fail and clean up temp staging directory
@@ -76,7 +85,7 @@ func TestInstallYtdlpSuccessAndTempCleanupOnFailure(t *testing.T) {
 
 	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-ytdlp-*"))
 	badDir := filepath.Join(t.TempDir(), "tools-bad")
-	if err := installYtdlpFromURLs(context.Background(), badDir, srvBad.URL+"/"+asset, srvBad.URL+"/SHA2-256SUMS", asset, nil); err == nil {
+	if err := installYtdlpFromURLs(context.Background(), badDir, srvBad.URL+"/"+asset, srvBad.URL+"/SHA2-256SUMS", asset, false, nil); err == nil {
 		t.Fatalf("expected checksum mismatch error")
 	}
 	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "argon-ytdlp-*"))
@@ -85,5 +94,11 @@ func TestInstallYtdlpSuccessAndTempCleanupOnFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(badDir, ytdlpBinaryName())); err == nil {
 		t.Fatalf("expected no binary installed on checksum failure")
+	}
+
+	// 3. When verifyExec=true and downloaded file cannot execute, surface clear AV/permission error.
+	execFailDir := filepath.Join(t.TempDir(), "tools-execfail")
+	if err := installYtdlpFromURLs(context.Background(), execFailDir, srvOK.URL+"/"+asset, srvOK.URL+"/SHA2-256SUMS", asset, true, nil); err == nil {
+		t.Fatalf("expected execution verification error on dummy non-executable payload")
 	}
 }

@@ -103,6 +103,115 @@ export namespace embed {
 
 }
 
+export namespace media {
+	
+	export class MediaDownloadRequest {
+	    url: string;
+	    formatId: string;
+	    kind: string;
+	    title?: string;
+	    thumbnail?: string;
+	    formatLabel?: string;
+	    durationText?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaDownloadRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.formatId = source["formatId"];
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.thumbnail = source["thumbnail"];
+	        this.formatLabel = source["formatLabel"];
+	        this.durationText = source["durationText"];
+	    }
+	}
+	export class MediaFormat {
+	    formatId: string;
+	    ext: string;
+	    resolution: string;
+	    height: number;
+	    kind: string;
+	    label: string;
+	    filesize: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaFormat(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.formatId = source["formatId"];
+	        this.ext = source["ext"];
+	        this.resolution = source["resolution"];
+	        this.height = source["height"];
+	        this.kind = source["kind"];
+	        this.label = source["label"];
+	        this.filesize = source["filesize"];
+	    }
+	}
+	export class MediaProbeResult {
+	    title: string;
+	    durationSec: number;
+	    thumbnail: string;
+	    url: string;
+	    formats: MediaFormat[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaProbeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.durationSec = source["durationSec"];
+	        this.thumbnail = source["thumbnail"];
+	        this.url = source["url"];
+	        this.formats = this.convertValues(source["formats"], MediaFormat);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ToolStatus {
+	    ytdlpInstalled: boolean;
+	    ytdlpVersion: string;
+	    ytdlpPath: string;
+	    toolsDir: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ytdlpInstalled = source["ytdlpInstalled"];
+	        this.ytdlpVersion = source["ytdlpVersion"];
+	        this.ytdlpPath = source["ytdlpPath"];
+	        this.toolsDir = source["toolsDir"];
+	    }
+	}
+
+}
+
 export namespace options {
 	
 	export class SecondInstanceData {
@@ -256,6 +365,10 @@ export namespace types {
 	    scheduleMode: string;
 	    scheduleAt: number;
 	    scheduleStop: number;
+	    verifySha256?: boolean;
+	    expectedSha256?: string;
+	    autoExtract?: boolean;
+	    postCommand?: string;
 	    force: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -280,6 +393,10 @@ export namespace types {
 	        this.scheduleMode = source["scheduleMode"];
 	        this.scheduleAt = source["scheduleAt"];
 	        this.scheduleStop = source["scheduleStop"];
+	        this.verifySha256 = source["verifySha256"];
+	        this.expectedSha256 = source["expectedSha256"];
+	        this.autoExtract = source["autoExtract"];
+	        this.postCommand = source["postCommand"];
 	        this.force = source["force"];
 	    }
 	}
@@ -333,6 +450,32 @@ export namespace types {
 	        this.downloaded = source["downloaded"];
 	        this.uploaded = source["uploaded"];
 	        this.boostBytes = source["boostBytes"];
+	    }
+	}
+	export class BandwidthRule {
+	    id: string;
+	    name: string;
+	    enabled: boolean;
+	    days?: number[];
+	    startTime: string;
+	    endTime: string;
+	    capBps: number;
+	    priority: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BandwidthRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.enabled = source["enabled"];
+	        this.days = source["days"];
+	        this.startTime = source["startTime"];
+	        this.endTime = source["endTime"];
+	        this.capBps = source["capBps"];
+	        this.priority = source["priority"];
 	    }
 	}
 	export class BandwidthStats {
@@ -453,6 +596,11 @@ export namespace types {
 	    scheduleMode: string;
 	    scheduleAt: number;
 	    scheduleStop: number;
+	    verifySha256?: boolean;
+	    expectedSha256?: string;
+	    autoExtract?: boolean;
+	    postCommand?: string;
+	    postActionStatus?: string;
 	    segments: Segment[];
 	    packets: Packet[];
 	
@@ -485,6 +633,11 @@ export namespace types {
 	        this.scheduleMode = source["scheduleMode"];
 	        this.scheduleAt = source["scheduleAt"];
 	        this.scheduleStop = source["scheduleStop"];
+	        this.verifySha256 = source["verifySha256"];
+	        this.expectedSha256 = source["expectedSha256"];
+	        this.autoExtract = source["autoExtract"];
+	        this.postCommand = source["postCommand"];
+	        this.postActionStatus = source["postActionStatus"];
 	        this.segments = this.convertValues(source["segments"], Segment);
 	        this.packets = this.convertValues(source["packets"], Packet);
 	    }
@@ -586,6 +739,34 @@ export namespace types {
 		    return a;
 		}
 	}
+	export class MediaHistoryItem {
+	    id: string;
+	    title: string;
+	    url: string;
+	    thumbnail: string;
+	    formatLabel: string;
+	    filePath: string;
+	    fileSizeBytes: number;
+	    durationText: string;
+	    completedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaHistoryItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.url = source["url"];
+	        this.thumbnail = source["thumbnail"];
+	        this.formatLabel = source["formatLabel"];
+	        this.filePath = source["filePath"];
+	        this.fileSizeBytes = source["fileSizeBytes"];
+	        this.durationText = source["durationText"];
+	        this.completedAt = source["completedAt"];
+	    }
+	}
 	
 	
 	
@@ -629,6 +810,14 @@ export namespace types {
 	    companionEnabled: boolean;
 	    companionPort: number;
 	    companionPinRequired: boolean;
+	    bandwidthRules?: BandwidthRule[];
+	    defaultVerifySha256: boolean;
+	    defaultAutoExtract: boolean;
+	    defaultPostCommand: string;
+	    notificationsEnabled: boolean;
+	    notifyOnComplete: boolean;
+	    notifyOnFailed: boolean;
+	    notifyActionsEnabled: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -675,7 +864,33 @@ export namespace types {
 	        this.companionEnabled = source["companionEnabled"];
 	        this.companionPort = source["companionPort"];
 	        this.companionPinRequired = source["companionPinRequired"];
+	        this.bandwidthRules = this.convertValues(source["bandwidthRules"], BandwidthRule);
+	        this.defaultVerifySha256 = source["defaultVerifySha256"];
+	        this.defaultAutoExtract = source["defaultAutoExtract"];
+	        this.defaultPostCommand = source["defaultPostCommand"];
+	        this.notificationsEnabled = source["notificationsEnabled"];
+	        this.notifyOnComplete = source["notifyOnComplete"];
+	        this.notifyOnFailed = source["notifyOnFailed"];
+	        this.notifyActionsEnabled = source["notifyActionsEnabled"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ThrottleState {
 	    active: boolean;

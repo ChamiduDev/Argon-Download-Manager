@@ -14,12 +14,20 @@ export function CheckForUpdates() {
   return window['go']['app']['App']['CheckForUpdates']();
 }
 
+export function ClearMediaHistory() {
+  return window['go']['app']['App']['ClearMediaHistory']();
+}
+
 export function ConsumePendingLaunch() {
   return window['go']['app']['App']['ConsumePendingLaunch']();
 }
 
 export function DeleteCompanionUpload(arg1) {
   return window['go']['app']['App']['DeleteCompanionUpload'](arg1);
+}
+
+export function DeleteMediaHistoryItem(arg1, arg2) {
+  return window['go']['app']['App']['DeleteMediaHistoryItem'](arg1, arg2);
 }
 
 export function DownloadAndInstallBundledUpdate(arg1) {
@@ -42,6 +50,10 @@ export function EmitDownloadCompleted(arg1) {
   return window['go']['app']['App']['EmitDownloadCompleted'](arg1);
 }
 
+export function EmitDownloadFailed(arg1) {
+  return window['go']['app']['App']['EmitDownloadFailed'](arg1);
+}
+
 export function EmitDownloadsUpdate(arg1) {
   return window['go']['app']['App']['EmitDownloadsUpdate'](arg1);
 }
@@ -52,6 +64,10 @@ export function EmitNotice(arg1, arg2) {
 
 export function EmitOneTimeShutdown(arg1) {
   return window['go']['app']['App']['EmitOneTimeShutdown'](arg1);
+}
+
+export function EmitPostAction(arg1, arg2, arg3) {
+  return window['go']['app']['App']['EmitPostAction'](arg1, arg2, arg3);
 }
 
 export function EmitSettingsUpdated(arg1) {
@@ -98,6 +114,10 @@ export function GetExtensionZipBase64() {
   return window['go']['app']['App']['GetExtensionZipBase64']();
 }
 
+export function GetMediaToolStatus() {
+  return window['go']['app']['App']['GetMediaToolStatus']();
+}
+
 export function GetOneTimeShutdown() {
   return window['go']['app']['App']['GetOneTimeShutdown']();
 }
@@ -118,6 +138,10 @@ export function InspectSource(arg1) {
   return window['go']['app']['App']['InspectSource'](arg1);
 }
 
+export function InstallYtdlp() {
+  return window['go']['app']['App']['InstallYtdlp']();
+}
+
 export function IsMagnetHandlerRegistered() {
   return window['go']['app']['App']['IsMagnetHandlerRegistered']();
 }
@@ -128,6 +152,10 @@ export function ListCompanionSharedFiles() {
 
 export function ListCompanionUploads() {
   return window['go']['app']['App']['ListCompanionUploads']();
+}
+
+export function ListMediaHistory() {
+  return window['go']['app']['App']['ListMediaHistory']();
 }
 
 export function MinimizeToTray() {
@@ -170,6 +198,10 @@ export function OpenLogFile() {
   return window['go']['app']['App']['OpenLogFile']();
 }
 
+export function OpenMediaHistoryFile(arg1) {
+  return window['go']['app']['App']['OpenMediaHistoryFile'](arg1);
+}
+
 export function OverrideAutoThrottle() {
   return window['go']['app']['App']['OverrideAutoThrottle']();
 }
@@ -186,12 +218,24 @@ export function PickAndShareCompanionFile() {
   return window['go']['app']['App']['PickAndShareCompanionFile']();
 }
 
+export function PlayMediaHistoryFile(arg1) {
+  return window['go']['app']['App']['PlayMediaHistoryFile'](arg1);
+}
+
 export function PrioritizeDownload(arg1, arg2) {
   return window['go']['app']['App']['PrioritizeDownload'](arg1, arg2);
 }
 
+export function ProbeMediaURL(arg1) {
+  return window['go']['app']['App']['ProbeMediaURL'](arg1);
+}
+
 export function QuitApp() {
   return window['go']['app']['App']['QuitApp']();
+}
+
+export function ReLinkDownload(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ReLinkDownload'](arg1, arg2, arg3);
 }
 
 export function RefreshLink(arg1, arg2) {
@@ -278,12 +322,20 @@ export function ShareCompanionFile(arg1) {
   return window['go']['app']['App']['ShareCompanionFile'](arg1);
 }
 
+export function StartMediaDownload(arg1) {
+  return window['go']['app']['App']['StartMediaDownload'](arg1);
+}
+
 export function TryForwardToRunningInstance(arg1) {
   return window['go']['app']['App']['TryForwardToRunningInstance'](arg1);
 }
 
 export function UnregisterMagnetHandler() {
   return window['go']['app']['App']['UnregisterMagnetHandler']();
+}
+
+export function UpdateYtdlp() {
+  return window['go']['app']['App']['UpdateYtdlp']();
 }
 
 export function VerifyChecksum(arg1, arg2, arg3) {

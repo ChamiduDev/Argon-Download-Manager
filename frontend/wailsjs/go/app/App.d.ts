@@ -4,6 +4,7 @@ import {types} from '../models';
 import {system} from '../models';
 import {app} from '../models';
 import {companion} from '../models';
+import {media} from '../models';
 import {options} from '../models';
 import {embed} from '../models';
 
@@ -13,9 +14,13 @@ export function CancelShutdown():Promise<void>;
 
 export function CheckForUpdates():Promise<system.UpdateInfo>;
 
+export function ClearMediaHistory():Promise<void>;
+
 export function ConsumePendingLaunch():Promise<Array<app.LaunchItem>>;
 
 export function DeleteCompanionUpload(arg1:string):Promise<Array<companion.UploadedFile>>;
+
+export function DeleteMediaHistoryItem(arg1:string,arg2:boolean):Promise<void>;
 
 export function DownloadAndInstallBundledUpdate(arg1:system.UpdateInfo):Promise<void>;
 
@@ -27,11 +32,15 @@ export function EmitBandwidthCapWarning(arg1:number,arg2:number,arg3:number):Pro
 
 export function EmitDownloadCompleted(arg1:types.Download):Promise<void>;
 
+export function EmitDownloadFailed(arg1:types.Download):Promise<void>;
+
 export function EmitDownloadsUpdate(arg1:Array<types.Download>):Promise<void>;
 
 export function EmitNotice(arg1:string,arg2:string):Promise<void>;
 
 export function EmitOneTimeShutdown(arg1:boolean):Promise<void>;
+
+export function EmitPostAction(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function EmitSettingsUpdated(arg1:types.Settings):Promise<void>;
 
@@ -55,6 +64,8 @@ export function GetExtensionStatus():Promise<types.ExtensionStatus>;
 
 export function GetExtensionZipBase64():Promise<string>;
 
+export function GetMediaToolStatus():Promise<media.ToolStatus>;
+
 export function GetOneTimeShutdown():Promise<boolean>;
 
 export function GetSettings():Promise<types.Settings>;
@@ -65,11 +76,15 @@ export function GetThrottleState():Promise<types.ThrottleState>;
 
 export function InspectSource(arg1:types.InspectRequest):Promise<types.InspectResult>;
 
+export function InstallYtdlp():Promise<void>;
+
 export function IsMagnetHandlerRegistered():Promise<boolean>;
 
 export function ListCompanionSharedFiles():Promise<Array<companion.SharedFile>>;
 
 export function ListCompanionUploads():Promise<Array<companion.UploadedFile>>;
+
+export function ListMediaHistory():Promise<Array<types.MediaHistoryItem>>;
 
 export function MinimizeToTray():Promise<void>;
 
@@ -91,6 +106,8 @@ export function OpenFolder(arg1:string):Promise<void>;
 
 export function OpenLogFile():Promise<void>;
 
+export function OpenMediaHistoryFile(arg1:string):Promise<void>;
+
 export function OverrideAutoThrottle():Promise<void>;
 
 export function PauseAll():Promise<void>;
@@ -99,9 +116,15 @@ export function PauseDownload(arg1:string):Promise<void>;
 
 export function PickAndShareCompanionFile():Promise<Array<companion.SharedFile>>;
 
+export function PlayMediaHistoryFile(arg1:string):Promise<void>;
+
 export function PrioritizeDownload(arg1:string,arg2:string):Promise<void>;
 
+export function ProbeMediaURL(arg1:string):Promise<media.MediaProbeResult>;
+
 export function QuitApp():Promise<void>;
+
+export function ReLinkDownload(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RefreshLink(arg1:string,arg2:string):Promise<void>;
 
@@ -145,8 +168,12 @@ export function SetTrayIcon(arg1:Array<number>):Promise<void>;
 
 export function ShareCompanionFile(arg1:string):Promise<Array<companion.SharedFile>>;
 
+export function StartMediaDownload(arg1:media.MediaDownloadRequest):Promise<string>;
+
 export function TryForwardToRunningInstance(arg1:Array<string>):Promise<boolean>;
 
 export function UnregisterMagnetHandler():Promise<void>;
+
+export function UpdateYtdlp():Promise<void>;
 
 export function VerifyChecksum(arg1:string,arg2:string,arg3:string):Promise<types.ChecksumResult>;
