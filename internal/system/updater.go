@@ -283,13 +283,18 @@ func selectUpdateAssetForInstall(goos, version string, assets []githubAsset, pre
 			if preferPortable && strings.Contains(lower, "portable") {
 				return a.Name, a.BrowserDownloadURL, false, checksumURL
 			}
-			if !preferPortable && (strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup")) {
+		}
+		for _, a := range assets {
+			lower := strings.ToLower(a.Name)
+			if !strings.HasSuffix(lower, ".exe") {
+				continue
+			}
+			if strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup") {
 				return a.Name, a.BrowserDownloadURL, true, checksumURL
 			}
 			if bestURL == "" {
 				bestName = a.Name
 				bestURL = a.BrowserDownloadURL
-				isInstaller = strings.HasSuffix(lower, "_windows-setup.exe") || strings.Contains(lower, "installer") || strings.Contains(lower, "setup")
 			}
 		}
 	case "linux":
@@ -602,14 +607,21 @@ func resolveCurrentExecutable() (string, error) {
 	return filepath.Clean(exePath), nil
 }
 
+func resolvedTempDir() string {
+	tmp := os.TempDir()
+	if r, err := filepath.EvalSymlinks(tmp); err == nil && r != "" {
+		tmp = r
+	}
+	return filepath.Clean(tmp)
+}
+
 // ResolveInstallDir returns the active installation directory from the running executable
 // (resolving symlinks), falling back to Windows uninstall registry metadata if needed.
 func ResolveInstallDir() string {
 	exePath, err := resolveCurrentExecutable()
 	if err == nil && exePath != "" {
 		dir := filepath.Clean(filepath.Dir(exePath))
-		tmp := filepath.Clean(os.TempDir())
-		if !isPathUnder(dir, tmp) {
+		if !isPathUnder(dir, resolvedTempDir()) {
 			return dir
 		}
 	}
@@ -632,7 +644,7 @@ func isPathUnder(path, parent string) bool {
 // directory rather than an NSIS-installed directory.
 func IsPortableInstall(installDir string) bool {
 	dir := filepath.Clean(strings.TrimSpace(installDir))
-	if dir == "" || dir == "." || isPathUnder(dir, os.TempDir()) {
+	if dir == "" || dir == "." || isPathUnder(dir, resolvedTempDir()) || isPathUnder(dir, os.TempDir()) {
 		return false
 	}
 	for _, name := range []string{"uninstall.exe", "uninst.exe"} {
